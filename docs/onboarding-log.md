@@ -159,3 +159,25 @@ though it had used ~6.4 GB on the MacBook. Causes:
   descendant, including workers that start their own group.
 ➡️ The app should show memory freed on the client alongside pool out, since
 pool out shows only what the job uses *now* on the worker.
+
+## 11. Move to iMac on a big repo (Business_In_A_Box, ~30 GB on disk)
+
+Observed: "Move to iMac" showed "Moving `pnpm dev`…" and nothing else, and
+the dev server ended up running on the MacBook again. Pool out never changed.
+Causes found in the code:
+- A move fell back to running locally **without saying so** if the worker's
+  saved address didn't answer within 0.8 s.
+- Nothing showed sync progress, so a long first sync looked like a hang.
+
+Fixes:
+- A move now retries discovery (10 s). If it still fails, the log and `mc ui`
+  say **MOVE FAILED: <reason>**, then the dev server restarts locally so work
+  isn't lost.
+- Sync prints scanning and upload progress (bytes, %, rate, ETA). `mc ui`
+  shows the last lines of the move's log under the Move message.
+- If over 1 GB needs sending, it lists the biggest folders. A `.mcignore`
+  (gitignore syntax) at any level keeps tracked-but-unneeded files (media,
+  datasets) off the worker. `.pnpm-store` and `.vercel` are always skipped,
+  as are `.git`, `node_modules`, `.next`, `.turbo` and build folders.
+➡️ The app should show sync progress and offer to add big folders to
+`.mcignore` during the first move of a project.

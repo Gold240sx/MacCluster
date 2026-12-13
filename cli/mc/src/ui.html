@@ -94,6 +94,7 @@
     <h2>What's using <span id="lname2">this Mac</span>'s memory</h2>
     <div class="sub">Memory includes compressed and swapped pages. Dev servers, test runners and watchers can move to the iMac; running apps can't.</div>
     <div id="movemsg" class="sub" style="margin-top:8px;color:var(--remote)"></div>
+    <pre id="movelog" class="sub" style="margin-top:6px;white-space:pre-wrap;font-size:12px;display:none"></pre>
     <div id="units"></div>
   </section>
 
@@ -268,6 +269,9 @@ async function tick() {
     `<tr><td>Pool out <span class="sub">(held by other Macs)</span></td><td class="num remote">${fmt(off)}</td><td class="num">${W ? '0 MB' : '–'}</td><td class="num"></td></tr>` +
     `<tr><td><b>Own load</b></td><td class="num"><b>${fmt(used(L) + off)}</b></td><td class="num"><b>${W ? fmt(Math.max(0, used(M) - pin)) : '–'}</b></td><td class="num"></td></tr>`;
 
+  const ml = document.getElementById('movelog'), mt = s.move_tail || [];
+  ml.style.display = mt.length ? '' : 'none';
+  ml.textContent = mt.join('\n');
   const pz = s.paused || [], pe = document.getElementById('paused');
   pe.style.display = pz.length ? 'block' : 'none';
   if (pz.length && !pe.querySelector('button:disabled')) pe.innerHTML = `<h2 style="color:var(--wired)">Paused by mc guard to prevent a crash</h2>

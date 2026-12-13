@@ -28,7 +28,13 @@ pub const ALWAYS_SKIP: &[&str] = &[
     "DerivedData",
     "target",
     ".build",
+    ".pnpm-store",
+    ".vercel",
 ];
+
+/// Extra ignore file (gitignore syntax) for things that are tracked in git
+/// but shouldn't go to the worker, such as big media or datasets.
+pub const MC_IGNORE: &str = ".mcignore";
 
 /// Largest chunk of a file sent in one message (before base64).
 pub const CHUNK: usize = 4 * 1024 * 1024;
@@ -62,10 +68,12 @@ impl Filter {
     }
 
     fn collect_ignores(&mut self, dir: &Path) -> Result<()> {
-        let gi = dir.join(".gitignore");
-        if gi.is_file() {
-            let (m, _err) = Gitignore::new(&gi);
-            self.ignores.push(m);
+        for name in [".gitignore", MC_IGNORE] {
+            let gi = dir.join(name);
+            if gi.is_file() {
+                let (m, _err) = Gitignore::new(&gi);
+                self.ignores.push(m);
+            }
         }
         for entry in fs::read_dir(dir)?.flatten() {
             let p = entry.path();
@@ -126,12 +134,29 @@ pub fn scan(filter: &Filter) -> Result<Vec<FileEntry>> {
 /// and modification time are unchanged, so repeat syncs of a big project
 /// don't re-read every file.
 pub fn scan_cached(filter: &Filter, cache_file: Option<&Path>) -> Result<Vec<FileEntry>> {
+    scan_progress(filter, cache_file, &mut |_, _| {})
+}
+
+/// Like [`scan_cached`], calling `progress(files, bytes)` as it goes.
+pub fn scan_progress(
+    filter: &Filter,
+    cache_file: Option<&Path>,
+    progress: &mut dyn FnMut(usize, u64),
+) -> Result<Vec<FileEntry>> {
     let mut cache: HashCache = cache_file
         .and_then(|p| fs::read(p).ok())
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
     let mut out = Vec::new();
-    walk(filter, filter.root(), &mut out, &mut cache)?;
+    let mut bytes = 0u64;
+    walk(
+        filter,
+        filter.root(),
+        &mut out,
+        &mut cache,
+        &mut bytes,
+        progress,
+    )?;
     out.sort_by(|a, b| a.path.cmp(&b.path));
     if let Some(p) = cache_file {
         let keep: std::collections::BTreeSet<&str> = out.iter().map(|e| e.path.as_str()).collect();
@@ -163,13 +188,15 @@ fn walk(
     dir: &Path,
     out: &mut Vec<FileEntry>,
     cache: &mut HashCache,
+    bytes: &mut u64,
+    progress: &mut dyn FnMut(usize, u64),
 ) -> Result<()> {
     for entry in fs::read_dir(dir)?.flatten() {
         let p = entry.path();
         let Ok(ft) = entry.file_type() else { continue };
         if ft.is_dir() {
             if filter.wanted(&p, true) {
-                walk(filter, &p, out, cache)?;
+                walk(filter, &p, out, cache, bytes, progress)?;
             }
         } else if ft.is_file() && filter.wanted(&p, false) {
             let (Some(rel), Ok(meta)) = (filter.rel(&p), fs::metadata(&p)) else {
@@ -184,6 +211,8 @@ fn walk(
                 },
             };
             cache.files.insert(rel.clone(), (size, mtime, hash.clone()));
+            *bytes += size;
+            progress(out.len() + 1, *bytes);
             out.push(FileEntry {
                 path: rel,
                 hash,
@@ -461,6 +490,18 @@ mod tests {
                 "src/app.ts"
             ]
         );
+    }
+
+    #[test]
+    fn mcignore_skips_tracked_files() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        write(r, ".mcignore", "media/\n");
+        write(r, "media/big.mov", "x");
+        write(r, "src/app.ts", "x");
+        let f = Filter::new(r).unwrap();
+        let paths: Vec<String> = scan(&f).unwrap().into_iter().map(|e| e.path).collect();
+        assert_eq!(paths, vec![".mcignore", "src/app.ts"]);
     }
 
     #[test]

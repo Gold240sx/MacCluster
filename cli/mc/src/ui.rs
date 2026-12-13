@@ -40,6 +40,10 @@ struct Snapshot {
     paused: Vec<crate::procs::Paused>,
     /// Result of the last "Move to worker" request.
     last_move: Option<String>,
+    /// Last lines of the moved job's log (sync progress, errors).
+    move_tail: Vec<String>,
+    #[serde(skip)]
+    move_log: Option<std::path::PathBuf>,
     worker: Option<WorkerView>,
     error: Option<String>,
 }
@@ -74,6 +78,10 @@ pub async fn ui(home: &Path, args: UiArgs) -> Result<i32> {
             }
             if let Ok(p) = tokio::task::spawn_blocking(crate::procs::paused_list).await {
                 st.lock().unwrap().paused = p;
+            }
+            let log = st.lock().unwrap().move_log.clone();
+            if let Some(log) = log {
+                st.lock().unwrap().move_tail = log_tail(&log, 6);
             }
             // smartctl once a minute; swap and uptime every pass.
             let swapped_out = st.lock().unwrap().local.swapped_out;
@@ -191,7 +199,12 @@ async fn start_move(pid: u32, state: Arc<Mutex<Snapshot>>) -> String {
         },
         plan.log.display()
     );
-    state.lock().unwrap().last_move = Some(msg.clone());
+    {
+        let mut g = state.lock().unwrap();
+        g.last_move = Some(msg.clone());
+        g.move_log = Some(plan.log.clone());
+        g.move_tail.clear();
+    }
     match tokio::task::spawn_blocking(move || crate::procs::execute_move(&plan)).await {
         Ok(Ok(())) => msg,
         Ok(Err(e)) => format!("Move failed: {e:#}"),
@@ -266,4 +279,19 @@ async fn ask(s: &mut Session) -> Result<(MemoryStats, Vec<JobStats>)> {
         Some(Message::Error { message, .. }) => bail!("{message}"),
         other => bail!("unexpected reply: {other:?}"),
     }
+}
+
+/// Last `n` non-empty lines of a log file.
+fn log_tail(path: &Path, n: usize) -> Vec<String> {
+    let Ok(text) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&text[text.len().saturating_sub(16 * 1024)..]);
+    let lines: Vec<String> = text
+        .lines()
+        .flat_map(|l| l.rsplit('\r').next())
+        .map(|l| l.trim_end().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    lines[lines.len().saturating_sub(n)..].to_vec()
 }

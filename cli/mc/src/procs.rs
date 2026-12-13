@@ -471,6 +471,7 @@ pub fn execute_move(plan: &MovePlan) -> Result<()> {
         );
     }
     cmd.env_remove("MC_LOCAL")
+        .env("MC_MOVE", "1")
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);

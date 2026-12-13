@@ -111,9 +111,17 @@ pub async fn dev(home: &Path, args: DevArgs) -> Result<i32> {
         .join("cache")
         .join(format!("{workspace}.json"));
     let files = tokio::task::spawn_blocking(move || {
-        mc_sync::scan_cached(&f2.lock().unwrap(), Some(&cache))
+        let mut last = Instant::now();
+        mc_sync::scan_progress(&f2.lock().unwrap(), Some(&cache), &mut |n, b| {
+            if last.elapsed() >= Duration::from_secs(2) {
+                last = Instant::now();
+                eprintln!("mc: scanning... {n} files ({})", human(b));
+            }
+        })
     })
     .await??;
+    let sizes: std::collections::HashMap<String, u64> =
+        files.iter().map(|f| (f.path.clone(), f.size)).collect();
     let total_bytes: u64 = files.iter().map(|f| f.size).sum();
     let file_count = files.len();
     out.send(Message::SyncManifest {
@@ -125,10 +133,41 @@ pub async fn dev(home: &Path, args: DevArgs) -> Result<i32> {
         Message::SyncNeed { paths } => paths,
         other => bail!("unexpected reply to sync: {other:?}"),
     };
+    let need_bytes: u64 = need.iter().filter_map(|p| sizes.get(p)).sum();
+    if !need.is_empty() {
+        eprintln!(
+            "mc: sending {} changed files ({}) to {worker_name}",
+            need.len(),
+            human(need_bytes)
+        );
+    }
+    if need_bytes > 1 << 30 {
+        eprintln!(
+            "mc: biggest folders being sent (add any the dev server doesn't need to .mcignore):"
+        );
+        for (dir, size) in biggest_dirs(&need, &sizes, 8) {
+            eprintln!("mc:   {:>9}  {dir}", human(size));
+        }
+    }
     let mut sent_bytes = 0u64;
+    let send_started = Instant::now();
+    let mut last = Instant::now();
     for rel in &need {
         let abs = filter.lock().unwrap().root().join(rel);
         sent_bytes += put_file(&out, &workspace, rel, &abs).await?;
+        if last.elapsed() >= Duration::from_secs(2) {
+            last = Instant::now();
+            let rate = sent_bytes as f64 / send_started.elapsed().as_secs_f64().max(0.1);
+            let left = need_bytes.saturating_sub(sent_bytes) as f64 / rate.max(1.0);
+            eprintln!(
+                "mc: sent {} of {} ({}%), {}/s, about {}s left",
+                human(sent_bytes),
+                human(need_bytes),
+                sent_bytes * 100 / need_bytes.max(1),
+                human(rate as u64),
+                left.round()
+            );
+        }
     }
     out.send(Message::SyncCommit {
         workspace: workspace.clone(),
@@ -277,10 +316,10 @@ fn watch(
         while let Some(mut paths) = rx.recv().await {
             paths.sort();
             paths.dedup();
-            if paths
-                .iter()
-                .any(|p| p.file_name().is_some_and(|n| n == ".gitignore"))
-            {
+            if paths.iter().any(|p| {
+                p.file_name()
+                    .is_some_and(|n| n == ".gitignore" || n == mc_sync::MC_IGNORE)
+            }) {
                 let _ = filter.lock().unwrap().reload();
             }
             let mut changed = 0;
@@ -426,8 +465,47 @@ fn human(b: u64) -> String {
     }
 }
 
+/// Folders (two levels deep) holding the most bytes among `paths`.
+fn biggest_dirs(
+    paths: &[String],
+    sizes: &std::collections::HashMap<String, u64>,
+    n: usize,
+) -> Vec<(String, u64)> {
+    let mut by: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    for p in paths {
+        let parts: Vec<&str> = p.split('/').collect();
+        let key = if parts.len() <= 1 {
+            "(top level files)".to_string()
+        } else {
+            parts[..parts.len().saturating_sub(1).min(2)].join("/") + "/"
+        };
+        *by.entry(key).or_default() += sizes.get(p).copied().unwrap_or(0);
+    }
+    let mut v: Vec<_> = by.into_iter().collect();
+    v.sort_by_key(|e| std::cmp::Reverse(e.1));
+    v.truncate(n);
+    v
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn biggest_dirs_groups_two_levels() {
+        let paths: Vec<String> = [
+            "apps/web/a.mov",
+            "apps/web/b.ts",
+            "packages/ui/x/y.ts",
+            "README.md",
+        ]
+        .map(String::from)
+        .into();
+        let sizes = paths.iter().cloned().zip([100, 1, 50, 2]).collect();
+        let v = super::biggest_dirs(&paths, &sizes, 8);
+        assert_eq!(v[0], ("apps/web/".to_string(), 101));
+        assert_eq!(v[1], ("packages/ui/".to_string(), 50));
+        assert_eq!(v[2], ("(top level files)".to_string(), 2));
+    }
+
     use super::*;
 
     #[test]

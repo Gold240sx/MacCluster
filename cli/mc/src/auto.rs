@@ -267,9 +267,25 @@ pub async fn auto(home: &Path, tool: String, args: Vec<String>) -> Result<i32> {
     if route == Route::Local {
         return exec_local(&tool, &args);
     }
-    let Some(worker) = worker_reachable(home).await else {
-        eprintln!("mc: worker not reachable, running {tool} here");
-        return exec_local(&tool, &args);
+    // Started by "Move to worker": the local copy is already stopped, so say
+    // loudly if the move fails and restart it here rather than leave nothing.
+    let moving = std::env::var_os("MC_MOVE").is_some();
+    let worker = match worker_reachable(home).await {
+        Some(w) => w,
+        None if moving => {
+            // The saved address can go stale; try Bonjour too.
+            let on = std::env::var("MC_ON").ok();
+            match tokio::time::timeout(Duration::from_secs(10), crate::open_paired(home, on)).await
+            {
+                Ok(Ok(w)) => w.session.server.name.clone(),
+                Ok(Err(e)) => return move_failed(&tool, &args, &format!("{e:#}")),
+                Err(_) => return move_failed(&tool, &args, "the worker didn't answer in 10 s"),
+            }
+        }
+        None => {
+            eprintln!("mc: worker not reachable, running {tool} here");
+            return exec_local(&tool, &args);
+        }
     };
     let install = match tool.as_str() {
         "pnpm" => "pnpm install --prefer-offline",
@@ -281,10 +297,11 @@ pub async fn auto(home: &Path, tool: String, args: Vec<String>) -> Result<i32> {
     let script = format!(
         "echo \"mc: checking dependencies on $(hostname -s)...\" >&2; \
          {install} >\"${{TMPDIR:-/tmp}}/mc-install.log\" 2>&1 || {{ cat \"${{TMPDIR:-/tmp}}/mc-install.log\" >&2; exit 1; }}; \
+         echo \"mc: dependencies ready, starting {tool}\" >&2; \
          exec {tool} \"$@\""
     );
     let mut command = vec!["sh".to_string(), "-c".into(), script, "mc".into()];
-    command.extend(args);
+    command.extend(args.clone());
     let (ports, no_watch) = match &route {
         Route::Dev(p) => (p.iter().map(u16::to_string).collect(), false),
         _ => (vec![], true),
@@ -298,7 +315,7 @@ pub async fn auto(home: &Path, tool: String, args: Vec<String>) -> Result<i32> {
             format!(", forwarding port {}", ports.join(", "))
         }
     );
-    dev::dev(
+    let result = dev::dev(
         home,
         DevArgs {
             on: Some(worker),
@@ -309,7 +326,21 @@ pub async fn auto(home: &Path, tool: String, args: Vec<String>) -> Result<i32> {
             command,
         },
     )
-    .await
+    .await;
+    match result {
+        Err(e) if moving => move_failed(&tool, &args, &format!("{e:#}")),
+        other => other,
+    }
+}
+
+/// A move didn't work: explain why, then run the tool here again.
+fn move_failed(tool: &str, args: &[String], why: &str) -> Result<i32> {
+    eprintln!("mc: MOVE FAILED: {why}");
+    eprintln!(
+        "mc: restarting `{tool} {}` on this Mac so you can keep working",
+        args.join(" ")
+    );
+    exec_local(tool, args)
 }
 
 const MARK_BEGIN: &str = "# >>> maccluster shims >>>";
