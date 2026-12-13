@@ -24,6 +24,7 @@ struct ProcessesView: View {
                            subtitle: "Footprint per app, including compressed and swapped memory.",
                            symbol: "list.bullet.rectangle.portrait")
                 InterruptedMovesCard()
+                ShimsHint()
                 summary(s, dups)
                 if !s.paused.isEmpty { pausedCard(s.paused) }
                 if !dups.isEmpty { duplicatesCard(dups) }

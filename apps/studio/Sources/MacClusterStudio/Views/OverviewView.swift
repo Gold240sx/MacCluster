@@ -26,6 +26,7 @@ struct OverviewView: View {
                         .foregroundStyle(Color.mcCompressed).font(.callout).textSelection(.enabled)
                 }
                 InterruptedMovesCard()
+                ShimsHint()
                 PoolHero(snapshot: s)
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {
                     StatTile(label: "Health", value: model.health.title, detail: healthDetail,

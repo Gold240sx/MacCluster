@@ -402,3 +402,30 @@ struct InterruptedMovesCard: View {
         }
     }
 }
+
+/// Nudge to turn on automatic routing when the shims aren't installed:
+/// without them, `pnpm build` in a terminal always runs on this Mac.
+struct ShimsHint: View {
+    @EnvironmentObject var model: AppModel
+    @State private var working = false
+
+    var body: some View {
+        if !model.demo, !model.status.shimsInstalled, model.role?.sendsWork ?? true {
+            HStack(spacing: 12) {
+                Image(systemName: "arrow.triangle.branch").font(.title3).foregroundStyle(Color.mcCompressed)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Builds and tests you start in a terminal still run on this Mac").font(.callout.weight(.semibold))
+                    Text("Turn on automatic routing so pnpm/npm/yarn/bun dev, build, test and lint start on the worker. Open a new terminal window afterwards.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(working ? "Turning on…" : "Turn On") {
+                    Task { working = true; await model.setShims(true); working = false }
+                }
+                .buttonStyle(.borderedProminent).tint(Color.mcCompressed).disabled(working)
+            }
+            .padding(14)
+            .glassCard(highlight: .mcCompressed)
+        }
+    }
+}
