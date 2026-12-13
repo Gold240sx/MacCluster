@@ -10,8 +10,9 @@ pub struct Wear {
     pub swap_written: u64,
     /// Seconds since boot.
     pub uptime_secs: u64,
-    /// Lifetime SSD figures, when smartctl is installed.
+    /// Lifetime SSD figures (read natively; smartctl only as a fallback).
     pub ssd: Option<Ssd>,
+    /// True only when neither the native read nor smartctl worked.
     pub smartctl_missing: bool,
 }
 
@@ -24,6 +25,40 @@ pub struct Ssd {
     /// The drive's own estimate of rated endurance used, in percent.
     pub percent_used: Option<u32>,
     pub power_on_hours: Option<u64>,
+    /// Where the figures came from: "nvme", "sata" or "smartctl".
+    pub source: String,
+}
+
+#[cfg(target_os = "macos")]
+mod native {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Info {
+        kind: i32,
+        bytes_written: u64,
+        bytes_read: u64,
+        percent_used: i32,
+        power_on_hours: i64,
+    }
+    extern "C" {
+        fn mc_read_ssd(out: *mut Info) -> i32;
+    }
+
+    /// Read SMART through IOKit, no extra tools needed.
+    pub fn read() -> Option<super::Ssd> {
+        let mut i = Info::default();
+        // SAFETY: the C side fills a plain struct we own.
+        if unsafe { mc_read_ssd(&mut i) } != 0 || i.bytes_written == 0 {
+            return None;
+        }
+        Some(super::Ssd {
+            data_written: i.bytes_written,
+            data_read: i.bytes_read,
+            percent_used: (i.percent_used >= 0).then_some(i.percent_used as u32),
+            power_on_hours: (i.power_on_hours >= 0).then_some(i.power_on_hours as u64),
+            source: if i.kind == 1 { "nvme" } else { "sata" }.into(),
+        })
+    }
 }
 
 fn out(cmd: &str, args: &[&str]) -> Option<String> {
@@ -112,6 +147,11 @@ pub fn read(swapped_out: u64) -> Wear {
         uptime_secs: uptime_secs(),
         ..Default::default()
     };
+    #[cfg(target_os = "macos")]
+    if let Some(ssd) = native::read() {
+        w.ssd = Some(ssd);
+        return w;
+    }
     match find_smartctl() {
         Some(bin) => {
             if let Some(text) =
@@ -123,6 +163,7 @@ pub fn read(swapped_out: u64) -> Wear {
                         data_read: units(&text, "Data Units Read").unwrap_or(0),
                         percent_used: number(&text, "Percentage Used").map(|v| v as u32),
                         power_on_hours: number(&text, "Power On Hours"),
+                        source: "smartctl".into(),
                     });
                 }
             }

@@ -60,6 +60,7 @@
   </header>
 
   <div id="err" class="panel err"></div>
+  <div id="hosting" class="panel" style="display:none;margin-bottom:14px;border-color:#1f5c4a"></div>
   <div id="paused" class="panel" style="display:none;margin-bottom:14px;border-color:#5c4a1f"></div>
 
   <section class="hero">
@@ -302,6 +303,12 @@ async function tick() {
     document.getElementById('movebar-detail').textContent = mp.detail;
     document.body.style.paddingBottom = '80px';
   } else { mb.style.display = 'none'; document.body.style.paddingBottom = ''; }
+  const hz = s.hosting, he = document.getElementById('hosting');
+  if (hz) {
+    he.style.display = '';
+    he.innerHTML = `<b>This Mac is a helper.</b> <span class="sub">Running ${hz.jobs.length} job${hz.jobs.length === 1 ? '' : 's'} for ${hz.clients.length ? esc(hz.clients.join(', ')) : 'no one right now'}, using ${fmt(hz.pool_in)} (pool in).</span>` +
+      (hz.jobs.length ? `<table style="margin-top:8px"><tr><th>Job</th><th>From</th><th class="num">Processes</th><th class="num">Memory</th><th class="num">Running</th></tr>${hz.jobs.map(j => `<tr><td class="cmd">${esc(j.program)}</td><td>${esc(j.client)}</td><td class="num">${j.processes}</td><td class="num">${fmt(j.memory)}</td><td class="num">${dur(j.running_secs)}</td></tr>`).join('')}</table>` : '');
+  } else he.style.display = 'none';
   const pz = s.paused || [], pe = document.getElementById('paused');
   pe.style.display = pz.length ? 'block' : 'none';
   if (pz.length && !pe.querySelector('button:disabled')) pe.innerHTML = `<h2 style="color:var(--wired)">Paused by mc guard to prevent a crash</h2>
@@ -335,7 +342,7 @@ async function tick() {
       })();
   } else {
     document.getElementById('w-life').textContent = '–';
-    document.getElementById('w-lifesub').innerHTML = wr.smartctl_missing ? 'Install <code>smartmontools</code> (<code>brew install smartmontools</code>) to see lifetime wear' : 'Not available';
+    document.getElementById('w-lifesub').innerHTML = wr.smartctl_missing ? "This Mac's SSD doesn't report wear to macOS. Installing <code>smartmontools</code> may help" : 'Not available';
   }
 
   document.getElementById('lname2').textContent = s.local_name;

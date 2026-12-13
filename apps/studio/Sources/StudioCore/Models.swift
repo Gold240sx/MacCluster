@@ -165,6 +165,8 @@ public struct Ssd: Codable, Equatable, Sendable {
     public var dataRead: UInt64
     public var percentUsed: UInt32?
     public var powerOnHours: UInt64?
+    /// nvme, sata or smartctl.
+    public var source: String?
 }
 
 public struct Wear: Codable, Equatable, Sendable {

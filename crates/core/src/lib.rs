@@ -36,6 +36,20 @@ pub fn local_machine(name: &str) -> MachineInfo {
     }
 }
 
+/// File in the agent's home with what it's hosting for other Macs.
+pub const HOSTING_FILE: &str = "agent-stats.json";
+
+/// The local agent's hosting report, if it's running (written in the last 10 s).
+pub fn read_hosting(home: &std::path::Path) -> Option<mc_protocol::Hosting> {
+    let h: mc_protocol::Hosting =
+        serde_json::from_slice(&std::fs::read(home.join(HOSTING_FILE)).ok()?).ok()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    (now.saturating_sub(h.updated) <= 10).then_some(h)
+}
+
 /// (macOS version, Xcode version), looked up once per process.
 fn toolchain() -> &'static (Option<String>, Option<String>) {
     static T: std::sync::OnceLock<(Option<String>, Option<String>)> = std::sync::OnceLock::new();

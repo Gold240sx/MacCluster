@@ -621,6 +621,7 @@ name = "mc"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "cc",
  "clap",
  "libc",
  "mc-core",
@@ -650,6 +651,7 @@ dependencies = [
  "mc-security",
  "mc-sync",
  "mc-transport",
+ "serde_json",
  "tempfile",
  "tokio",
  "tracing",
@@ -664,6 +666,7 @@ dependencies = [
  "hostname",
  "mc-protocol",
  "serde",
+ "serde_json",
  "thiserror",
 ]
 

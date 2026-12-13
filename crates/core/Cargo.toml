@@ -11,3 +11,4 @@ mc-protocol.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 hostname.workspace = true
+serde_json.workspace = true

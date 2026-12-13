@@ -34,6 +34,10 @@ struct WearView: View {
                             LevelBar(value: UInt64(min(p, 100)), total: 100, color: p >= 80 ? Color.mcSwap : Color.mcRemote)
                         }
                         if let h = ssd.powerOnHours { KeyValue(key: "Power-on hours", value: "\(h)") }
+                        if let src = ssd.source {
+                            Text(src == "smartctl" ? "Read with smartctl" : "Read directly from the drive (\(src.uppercased()) SMART)")
+                                .font(.caption).foregroundStyle(.tertiary)
+                        }
                     } else if wear.smartctlMissing {
                         switch model.smartTools {
                         case .installing, .unknown:

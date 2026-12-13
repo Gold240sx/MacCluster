@@ -47,6 +47,8 @@ struct Snapshot {
     #[serde(skip)]
     move_log: Option<std::path::PathBuf>,
     worker: Option<WorkerView>,
+    /// When this Mac is itself a worker: what its agent runs for other Macs.
+    hosting: Option<mc_protocol::Hosting>,
     error: Option<String>,
 }
 
@@ -321,6 +323,7 @@ async fn poll(home: PathBuf, on: Option<String>, me: String, state: Arc<Mutex<Sn
         let local = tokio::task::spawn_blocking(mc_core::memory_stats)
             .await
             .unwrap_or_default();
+        state.lock().unwrap().hosting = mc_core::read_hosting(&home);
         if conn.is_none() {
             match open_paired(&home, on.clone()).await {
                 Ok(w) => conn = Some(w.session),

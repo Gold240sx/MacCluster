@@ -400,20 +400,25 @@ Open questions to verify on the real Macs: whether macOS shows a Local
 Network prompt for the app or for `mc-agent` when it runs from the app,
 and whether the firewall asks again after each ad hoc-signed update.
 
-## 25. SSD wear without a manual install
+## 25. The helper's own overview, and SSD wear without Homebrew
 
-Michael had to `brew install smartmontools` by hand for the SSD wear
-figures. Studio now installs it through Homebrew on its own the first time
-`mc` reports smartctl missing, and says so on the SSD Wear screen (or
-explains that Homebrew is needed). The plan for the product is to read
-NVMe/ATA SMART natively through IOKit in `mc` (asked of the core thread),
-so nothing extra is installed and no GPL tool ships inside a paid app.
-➡️ Onboarding: no SSD step at all once the native read lands.
+Michael: the helper (iMac) should show its own overview and SSD wear too,
+and the app shouldn't make him install smartmontools.
+- mc-agent writes `agent-stats.json` (jobs, pool_in, clients) into its home
+  every 2 s. `mc ui` and Studio on the same Mac read it as `hosting`, with no
+  pairing to itself. The web dashboard shows a "This Mac is a helper" panel.
+- SSD wear is read natively through IOKit's SMART plug-ins: NVMe
+  (IONVMeSMARTInterface, log page 02h) for Apple silicon and T2 Macs, and
+  SATA (IOATASMARTInterface, attributes 241/242/9/177) for drives like
+  the iMac's Samsung 860 EVO. smartctl is only a fallback and is never
+  bundled (GPL; MacCluster will be sold). `wear.ssd.source` says which
+  path the numbers came from.
+➡️ No Homebrew step in onboarding. Show wear for every Mac in the cluster.
 
-## 26. The helper Mac gets an Overview too
+## 26. Studio on the helper, and the smartctl fallback
 
-Michael wants the iMac to show its own overview and SSD wear, not only the
-worker controls. Studio runs its dashboard on every role. On the helper,
-Overview shows its memory, what it carries for each Mac (pool in), the
-jobs it runs and its own SSD wear. (Per-job figures come from the local
-agent; asked of the core thread.)
+Studio runs its dashboard on every role, so the iMac gets Overview (its
+memory, what it carries for each Mac, the jobs it runs) and SSD Wear, read
+from `hosting` and the native SMART figures above. Only if every native
+read fails and `mc` reports smartctl missing does Studio install
+smartmontools through Homebrew on its own, and the SSD Wear screen says so.

@@ -66,6 +66,18 @@ impl Agent {
 
     pub async fn serve(self: Arc<Self>, listener: TcpListener) -> Result<()> {
         let acceptor = tls::acceptor(&self.identity)?;
+        // Let a dashboard on this Mac show what it's hosting, without
+        // having to pair with itself.
+        let (jobs, file) = (self.jobs.clone(), self.home.join(HOSTING_FILE));
+        tokio::spawn(async move {
+            loop {
+                let j = jobs.clone();
+                if let Ok(snapshot) = tokio::task::spawn_blocking(move || j.snapshot()).await {
+                    let _ = write_hosting(&file, snapshot);
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+        });
         loop {
             let (tcp, peer) = listener.accept().await?;
             let me = self.clone();
@@ -299,6 +311,28 @@ where
         },
     )
     .await?;
+    Ok(())
+}
+
+/// File in the agent's home with what it's running for other Macs.
+pub use mc_core::HOSTING_FILE;
+
+fn write_hosting(file: &std::path::Path, jobs: Vec<mc_protocol::JobStats>) -> Result<()> {
+    let mut clients: Vec<String> = jobs.iter().map(|j| j.client.clone()).collect();
+    clients.sort();
+    clients.dedup();
+    let h = mc_protocol::Hosting {
+        updated: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        pool_in: jobs.iter().map(|j| j.memory).sum(),
+        jobs,
+        clients,
+    };
+    let tmp = file.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec(&h)?)?;
+    std::fs::rename(&tmp, file)?;
     Ok(())
 }
 
