@@ -285,6 +285,9 @@ public enum Format {
     public static func bytes(_ b: UInt64) -> String {
         let gb = Double(1 << 30)
         let v = Double(b)
+        if v >= 1000 * gb {
+            return String(format: "%.1f TB", v / (gb * 1024))
+        }
         if v >= gb {
             return v >= 10 * gb ? String(format: "%.0f GB", v / gb) : String(format: "%.1f GB", v / gb)
         }

@@ -125,6 +125,7 @@ final class StudioCoreTests: XCTestCase {
         XCTAssertEqual(Format.bytes(512 << 20), "512 MB")
         XCTAssertEqual(Format.bytes(3 << 29), "1.5 GB")
         XCTAssertEqual(Format.bytes(128 << 30), "128 GB")
+        XCTAssertEqual(Format.bytes(56 << 40), "56.0 TB")
         XCTAssertEqual(Format.duration(3725), "1h 2m")
     }
 }
