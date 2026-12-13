@@ -2,6 +2,29 @@
 
 This walks through running a command on the iMac from the MacBook Pro.
 
+## 0. Prerequisites (do this on both Macs)
+
+MacCluster is built from source for now, so each Mac needs Apple's command
+line tools and Rust.
+
+```sh
+# Apple's compiler and git. If it says they're already installed, that's fine.
+xcode-select --install
+
+# Rust (choose the default install when asked)
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+
+# Load Rust into this terminal (or just open a new terminal window)
+source "$HOME/.cargo/env"
+
+# Check it worked
+cargo --version
+```
+
+If you see `zsh: command not found: cargo`, Rust is either not installed
+yet or this terminal was opened before installing it: run the
+`source "$HOME/.cargo/env"` line or open a new terminal.
+
 ## 1. Connect the Macs (optional but recommended)
 
 Plug a Thunderbolt cable between the two Macs. Each Mac gets a
@@ -12,13 +35,7 @@ normal network, just slower.
 
 ## 2. Build on both Macs
 
-Install Rust once per Mac if needed:
-
-```sh
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-```
-
-Then on each Mac:
+On each Mac:
 
 ```sh
 git clone https://github.com/Gold240sx/maccluster.git
@@ -26,7 +43,8 @@ cd maccluster
 cargo build --release
 ```
 
-The binaries are `target/release/mc-agent` and `target/release/mc`.
+The first build downloads dependencies and takes a few minutes, longer on
+the iMac. The binaries are `target/release/mc-agent` and `target/release/mc`.
 
 ## 3. Start the agent on the iMac
 
