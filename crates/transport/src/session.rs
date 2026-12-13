@@ -24,10 +24,16 @@ impl Session {
         for &addr in addrs {
             match tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(addr)).await {
                 Ok(Ok(tcp)) => {
-                    tcp.set_nodelay(true)?;
+                    let _ = tcp.set_nodelay(true);
                     let (mut stream, server_fp) = tls::connect(&tls::connector(id)?, tcp)
                         .await
-                        .with_context(|| format!("TLS handshake with {addr}"))?;
+                        .with_context(|| {
+                            format!(
+                                "TLS handshake with {addr} (the other Mac closed the connection \
+                                 straight away; on macOS that usually means its firewall is \
+                                 blocking mc-agent)"
+                            )
+                        })?;
                     write_message(
                         &mut stream,
                         &Message::Hello {

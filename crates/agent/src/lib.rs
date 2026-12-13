@@ -62,8 +62,13 @@ impl Agent {
     }
 
     async fn handle(&self, acceptor: &tls::TlsAcceptor, tcp: TcpStream) -> Result<()> {
-        tcp.set_nodelay(true)?;
-        let (stream, client_fp) = tls::accept(acceptor, tcp).await?;
+        let _ = tcp.set_nodelay(true);
+        let (stream, client_fp) = tls::accept(acceptor, tcp).await.map_err(|e| {
+            e.context(
+                "TLS handshake failed. If this repeats as soon as a client connects, the macOS \
+                 firewall is probably cutting connections to mc-agent; see docs/try-foundation.md",
+            )
+        })?;
         let (mut rd, mut wr) = tokio::io::split(stream);
         let client = match read_message(&mut rd).await? {
             Some(Message::Hello { machine, .. }) => machine,

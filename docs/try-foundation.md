@@ -84,6 +84,23 @@ mc run --cwd /tmp -- sh -c 'echo hello from $(hostname); sysctl -n hw.memsize'
 mc run -- sleep 60      # then press Ctrl-C: the job stops on the iMac
 ```
 
+## If pairing fails with "Broken pipe" or times out
+
+That means the macOS firewall on the worker is cutting connections to
+`mc-agent`. Allow it on the worker (the iMac):
+
+```sh
+cargo install --path crates/agent        # puts mc-agent at ~/.cargo/bin/mc-agent
+codesign -s - -f ~/.cargo/bin/mc-agent   # give it a stable identity the firewall can remember
+FW=/usr/libexec/ApplicationFirewall/socketfilterfw
+sudo $FW --add ~/.cargo/bin/mc-agent
+sudo $FW --unblockapp ~/.cargo/bin/mc-agent
+$FW --getblockall                        # must say "DISABLED"
+mc-agent
+```
+
+Repeat the `codesign` and `sudo` lines after reinstalling `mc-agent`.
+
 ## Where things live
 
 `~/Library/Application Support/MacCluster/` holds this Mac's identity
