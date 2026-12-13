@@ -159,7 +159,8 @@ async function killUnit(pid, btn) {
   btn.disabled = true; btn.textContent = 'Ending…';
   const r = await (await fetch('/api/kill?pid=' + pid + (btn.dataset.force ? '&force=1' : ''), { method: 'POST', headers: { 'X-MC-Token': TOKEN } })).json();
   document.getElementById('movemsg').textContent = r.message;
-  if (/still running/.test(r.message)) { btn.disabled = false; btn.dataset.armed = ''; btn.dataset.force = '1'; btn.textContent = 'Force quit'; }
+  if (/still running/.test(r.message)) { btn.disabled = false; btn.dataset.armed = ''; btn.dataset.force = '1'; btn.textContent = 'Force quit';
+    setTimeout(() => { if (btn.isConnected) { btn.dataset.force = ''; btn.dataset.armed = ''; btn.textContent = 'End'; } }, 10000); }
 }
 async function stopUnit(pid, btn) {
   btn.disabled = true; btn.textContent = 'Stopping…';
