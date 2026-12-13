@@ -229,7 +229,11 @@ fn walk(
         let name = e.file_name();
         let name = name.to_string_lossy();
         if let Some(why) = is_protected(&p, protected) {
-            if name == "node_modules" || name == ".pnpm-store" || name == "store" || name == "workspaces" {
+            if name == "node_modules"
+                || name == ".pnpm-store"
+                || name == "store"
+                || name == "workspaces"
+            {
                 skipped.push(Skipped {
                     path: p.display().to_string(),
                     reason: why.into(),
