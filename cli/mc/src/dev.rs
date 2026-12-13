@@ -24,22 +24,22 @@ use tokio::sync::mpsc;
 pub struct DevArgs {
     /// Which paired Mac to use. Optional if only one is paired.
     #[arg(long)]
-    on: Option<String>,
+    pub(crate) on: Option<String>,
     /// Port to forward, as PORT or LOCAL:REMOTE. Repeatable.
     #[arg(short, long = "port", value_name = "PORT")]
-    ports: Vec<String>,
+    pub(crate) ports: Vec<String>,
     /// Project root to sync (default: the enclosing git repository).
     #[arg(long)]
-    root: Option<PathBuf>,
+    pub(crate) root: Option<PathBuf>,
     /// Sync once and run, without watching for changes.
     #[arg(long)]
-    no_watch: bool,
+    pub(crate) no_watch: bool,
     /// Environment variables for the job, as KEY=VALUE.
     #[arg(long = "env", value_name = "KEY=VALUE")]
-    env: Vec<String>,
+    pub(crate) env: Vec<String>,
     /// The command to run, e.g. `pnpm dev`.
     #[arg(trailing_var_arg = true, required = true, allow_hyphen_values = true)]
-    command: Vec<String>,
+    pub(crate) command: Vec<String>,
 }
 
 pub async fn dev(home: &Path, args: DevArgs) -> Result<i32> {
@@ -107,7 +107,13 @@ pub async fn dev(home: &Path, args: DevArgs) -> Result<i32> {
     eprintln!("mc: syncing {} to {worker_name}...", root.display());
     let filter = Arc::new(std::sync::Mutex::new(filter));
     let f2 = filter.clone();
-    let files = tokio::task::spawn_blocking(move || scan(&f2.lock().unwrap())).await??;
+    let cache = mc_security::default_home()
+        .join("cache")
+        .join(format!("{workspace}.json"));
+    let files = tokio::task::spawn_blocking(move || {
+        mc_sync::scan_cached(&f2.lock().unwrap(), Some(&cache))
+    })
+    .await??;
     let total_bytes: u64 = files.iter().map(|f| f.size).sum();
     let file_count = files.len();
     out.send(Message::SyncManifest {

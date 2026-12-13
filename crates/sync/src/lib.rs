@@ -119,24 +119,77 @@ impl Filter {
 
 /// List every synced file under the filter's root.
 pub fn scan(filter: &Filter) -> Result<Vec<FileEntry>> {
+    scan_cached(filter, None)
+}
+
+/// Like [`scan`], but reuses hashes from `cache_file` for files whose size
+/// and modification time are unchanged, so repeat syncs of a big project
+/// don't re-read every file.
+pub fn scan_cached(filter: &Filter, cache_file: Option<&Path>) -> Result<Vec<FileEntry>> {
+    let mut cache: HashCache = cache_file
+        .and_then(|p| fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
     let mut out = Vec::new();
-    walk(filter, filter.root(), &mut out)?;
+    walk(filter, filter.root(), &mut out, &mut cache)?;
     out.sort_by(|a, b| a.path.cmp(&b.path));
+    if let Some(p) = cache_file {
+        let keep: std::collections::BTreeSet<&str> = out.iter().map(|e| e.path.as_str()).collect();
+        cache.files.retain(|k, _| keep.contains(k.as_str()));
+        if let Some(dir) = p.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        let _ = fs::write(p, serde_json::to_vec(&cache)?);
+    }
     Ok(out)
 }
 
-fn walk(filter: &Filter, dir: &Path, out: &mut Vec<FileEntry>) -> Result<()> {
+#[derive(Serialize, Deserialize, Default)]
+struct HashCache {
+    /// path -> (size, mtime nanos, hash)
+    files: BTreeMap<String, (u64, u128, String)>,
+}
+
+fn mtime_nanos(m: &fs::Metadata) -> u128 {
+    m.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+}
+
+fn walk(
+    filter: &Filter,
+    dir: &Path,
+    out: &mut Vec<FileEntry>,
+    cache: &mut HashCache,
+) -> Result<()> {
     for entry in fs::read_dir(dir)?.flatten() {
         let p = entry.path();
         let Ok(ft) = entry.file_type() else { continue };
         if ft.is_dir() {
             if filter.wanted(&p, true) {
-                walk(filter, &p, out)?;
+                walk(filter, &p, out, cache)?;
             }
         } else if ft.is_file() && filter.wanted(&p, false) {
-            if let Some(e) = entry_for(filter, &p)? {
-                out.push(e);
-            }
+            let (Some(rel), Ok(meta)) = (filter.rel(&p), fs::metadata(&p)) else {
+                continue;
+            };
+            let (size, mtime) = (meta.len(), mtime_nanos(&meta));
+            let hash = match cache.files.get(&rel) {
+                Some((s, m, h)) if *s == size && *m == mtime => h.clone(),
+                _ => match hash_file(&p) {
+                    Ok(h) => h,
+                    Err(_) => continue,
+                },
+            };
+            cache.files.insert(rel.clone(), (size, mtime, hash.clone()));
+            out.push(FileEntry {
+                path: rel,
+                hash,
+                size,
+                mode: mode_of(&meta),
+            });
         }
     }
     Ok(())
@@ -408,6 +461,22 @@ mod tests {
                 "src/app.ts"
             ]
         );
+    }
+
+    #[test]
+    fn cached_scan_matches_and_notices_edits() {
+        let d = tempfile::tempdir().unwrap();
+        let cache = d.path().join("cache.json");
+        let proj = d.path().join("p");
+        write(&proj, "a.txt", "one");
+        let f = Filter::new(&proj).unwrap();
+        let first = scan_cached(&f, Some(&cache)).unwrap();
+        assert_eq!(first, scan(&f).unwrap());
+        assert_eq!(scan_cached(&f, Some(&cache)).unwrap(), first);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write(&proj, "a.txt", "two!");
+        let second = scan_cached(&f, Some(&cache)).unwrap();
+        assert_ne!(second[0].hash, first[0].hash);
     }
 
     #[test]

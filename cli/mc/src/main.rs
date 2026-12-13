@@ -1,4 +1,5 @@
 use anyhow::{anyhow, bail, Context, Result};
+mod auto;
 mod dev;
 mod ui;
 
@@ -58,6 +59,27 @@ enum Command {
     Dev(dev::DevArgs),
     /// Live dashboard: how much of this Mac's memory load the worker carries.
     Ui(ui::UiArgs),
+    /// Run a package-manager command, on the worker if it's a dev server,
+    /// test run or build (used by the shims; `MC_LOCAL=1` forces local).
+    #[command(hide = true)]
+    Auto {
+        tool: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Make `pnpm dev`, `npm test`, `yarn build`... run on the worker automatically.
+    Shims {
+        #[command(subcommand)]
+        action: ShimAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ShimAction {
+    /// Install the pnpm/npm/yarn/bun shims and put them first on PATH.
+    Install,
+    /// Remove the shims and the PATH change.
+    Uninstall,
 }
 
 #[tokio::main]
@@ -79,6 +101,13 @@ async fn real_main() -> Result<i32> {
         Command::Pair { machine, code } => pair(&home, &machine, code).await,
         Command::Dev(args) => dev::dev(&home, args).await,
         Command::Ui(args) => ui::ui(&home, args).await,
+        Command::Auto { tool, args } => auto::auto(&home, tool, args).await,
+        Command::Shims {
+            action: ShimAction::Install,
+        } => auto::shims_install(),
+        Command::Shims {
+            action: ShimAction::Uninstall,
+        } => auto::shims_uninstall(),
         Command::Run {
             on,
             cwd,
