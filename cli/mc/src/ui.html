@@ -60,9 +60,11 @@
   </header>
 
   <div id="err" class="panel err"></div>
+  <div id="pauseask" class="panel" style="display:none;margin-bottom:14px;border-color:#b5832a"></div>
   <div id="interrupted" class="panel" style="display:none;margin-bottom:14px;border-color:#7a2f2a"></div>
   <div id="hosting" class="panel" style="display:none;margin-bottom:14px;border-color:#1f5c4a"></div>
   <div id="paused" class="panel" style="display:none;margin-bottom:14px;border-color:#5c4a1f"></div>
+  <div id="rules" class="panel" style="display:none;margin-bottom:14px"></div>
 
   <section class="hero">
     <div class="panel">
@@ -164,6 +166,16 @@ async function killUnit(pid, btn) {
   if (/still running/.test(r.message)) { btn.disabled = false; btn.dataset.armed = ''; btn.dataset.force = '1'; btn.textContent = 'Force quit';
     setTimeout(() => { if (btn.isConnected) { btn.dataset.force = ''; btn.dataset.armed = ''; btn.textContent = 'End'; } }, 10000); }
 }
+async function pauseAnswer(id, choice, btn) {
+  btn.closest('div').querySelectorAll('button').forEach(b => b.disabled = true);
+  const r = await (await fetch('/api/pause_answer?id=' + encodeURIComponent(id) + '&choice=' + choice, { method: 'POST', headers: { 'X-MC-Token': TOKEN } })).json();
+  document.getElementById('movemsg').textContent = r.message;
+}
+async function setPolicy(name, policy, btn) {
+  btn.disabled = true;
+  const r = await (await fetch('/api/pause_policy?name=' + encodeURIComponent(name) + '&policy=' + policy, { method: 'POST', headers: { 'X-MC-Token': TOKEN } })).json();
+  document.getElementById('movemsg').textContent = r.message;
+}
 async function moveAction(what, mover, btn) {
   btn.disabled = true;
   const r = await (await fetch('/api/' + what + '?mover=' + mover, { method: 'POST', headers: { 'X-MC-Token': TOKEN } })).json();
@@ -225,7 +237,7 @@ function draw() {
 
 async function tick() {
   let s;
-  try { s = await (await fetch('/api')).json(); } catch { document.getElementById('link').textContent = 'mc ui stopped'; return; }
+  try { s = await (await fetch('/api', { headers: { 'X-MC-Token': TOKEN } })).json(); } catch { document.getElementById('link').textContent = 'mc ui stopped'; return; }
   const L = s.local, W = s.worker;
   document.getElementById('lname').textContent = s.local_name;
   const err = document.getElementById('err');
@@ -323,6 +335,27 @@ async function tick() {
     he.innerHTML = `<b>This Mac is a helper.</b> <span class="sub">Running ${hz.jobs.length} job${hz.jobs.length === 1 ? '' : 's'} for ${hz.clients.length ? esc(hz.clients.join(', ')) : 'no one right now'}, using ${fmt(hz.pool_in)} (pool in).</span>` +
       (hz.jobs.length ? `<table style="margin-top:8px"><tr><th>Job</th><th>From</th><th class="num">Processes</th><th class="num">Memory</th><th class="num">Running</th></tr>${hz.jobs.map(j => `<tr><td class="cmd">${esc(j.program)}</td><td>${esc(j.client)}</td><td class="num">${j.processes}</td><td class="num">${fmt(j.memory)}</td><td class="num">${dur(j.running_secs)}</td></tr>`).join('')}</table>` : '');
   } else he.style.display = 'none';
+  const q = s.pause_request, qe = document.getElementById('pauseask');
+  if (q) {
+    if (qe.dataset.id !== q.id) {
+      qe.dataset.id = q.id;
+      const left = Math.max(q.expires - Math.floor(Date.now() / 1000), 0);
+      qe.innerHTML = `<h2 style="color:var(--wired)">Pause ${esc(q.name)}?</h2>
+        <div class="sub">It's using ${fmt(q.memory)} and growing ${fmt(q.growth_per_min)} a minute (${esc(q.reason)}). Pausing freezes it with nothing lost; resume it any time. If you don't answer in ${left} s it keeps running.</div>
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+          <button class="move" onclick="pauseAnswer('${esc(q.id)}', 'once', this)">Pause just this once</button>
+          <button class="move" onclick="pauseAnswer('${esc(q.id)}', 'always', this)">Always auto-pause</button>
+          <button class="move" onclick="pauseAnswer('${esc(q.id)}', 'never', this)">Don't auto-pause this app</button>
+          <button class="move" onclick="pauseAnswer('${esc(q.id)}', 'skip', this)">Not now</button>
+        </div>`;
+    }
+    qe.style.display = 'block';
+  } else { qe.style.display = 'none'; qe.dataset.id = ''; }
+  const rules = Object.entries(s.pause_policy || {}), re = document.getElementById('rules');
+  re.style.display = rules.length ? 'block' : 'none';
+  if (rules.length && !re.querySelector('button:disabled')) re.innerHTML = `<h2>Auto-pause rules</h2>
+    <div class="sub">Everything else: mc guard asks first.</div>
+    <table>${rules.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v === 'always' ? 'Always auto-pause' : "Don't auto-pause"}</td><td class="num"><button class="move" onclick="setPolicy(this.dataset.k, 'ask', this)" data-k="${esc(k)}">Ask instead</button></td></tr>`).join('')}</table>`;
   const pz = s.paused || [], pe = document.getElementById('paused');
   pe.style.display = pz.length ? 'block' : 'none';
   if (pz.length && !pe.querySelector('button:disabled')) pe.innerHTML = `<h2 style="color:var(--wired)">Paused by mc guard to prevent a crash</h2>
