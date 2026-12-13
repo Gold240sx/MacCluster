@@ -52,6 +52,28 @@ pub async fn guard(home: &Path, args: GuardArgs) -> Result<i32> {
         return uninstall();
     }
     let _ = home;
+    // A previous guard that crashed or was force-quit may have left
+    // processes paused with no one watching them.
+    for name in procs::resume_orphans() {
+        println!("mc guard: resumed {name} (paused by a guard that is no longer running)");
+    }
+    // On a normal stop, never leave anything frozen behind.
+    tokio::spawn(async {
+        use tokio::signal::unix::{signal, SignalKind};
+        let (mut t, mut h) = (
+            signal(SignalKind::terminate()).expect("signal"),
+            signal(SignalKind::hangup()).expect("signal"),
+        );
+        tokio::select! {
+            _ = t.recv() => {}
+            _ = h.recv() => {}
+            _ = tokio::signal::ctrl_c() => {}
+        }
+        for name in procs::resume_mine() {
+            println!("mc guard: resumed {name} before exiting");
+        }
+        std::process::exit(0);
+    });
     println!(
         "mc guard: watching memory (act below {}% free or above {} MB/s swap){}",
         args.min_free,

@@ -60,6 +60,7 @@
   </header>
 
   <div id="err" class="panel err"></div>
+  <div id="interrupted" class="panel" style="display:none;margin-bottom:14px;border-color:#7a2f2a"></div>
   <div id="hosting" class="panel" style="display:none;margin-bottom:14px;border-color:#1f5c4a"></div>
   <div id="paused" class="panel" style="display:none;margin-bottom:14px;border-color:#5c4a1f"></div>
 
@@ -162,6 +163,11 @@ async function killUnit(pid, btn) {
   document.getElementById('movemsg').textContent = r.message;
   if (/still running/.test(r.message)) { btn.disabled = false; btn.dataset.armed = ''; btn.dataset.force = '1'; btn.textContent = 'Force quit';
     setTimeout(() => { if (btn.isConnected) { btn.dataset.force = ''; btn.dataset.armed = ''; btn.textContent = 'End'; } }, 10000); }
+}
+async function moveAction(what, mover, btn) {
+  btn.disabled = true;
+  const r = await (await fetch('/api/' + what + '?mover=' + mover, { method: 'POST', headers: { 'X-MC-Token': TOKEN } })).json();
+  document.getElementById('movemsg').textContent = r.message;
 }
 async function stopUnit(pid, btn) {
   btn.disabled = true; btn.textContent = 'Stopping…';
@@ -303,6 +309,14 @@ async function tick() {
     document.getElementById('movebar-detail').textContent = mp.detail;
     document.body.style.paddingBottom = '80px';
   } else { mb.style.display = 'none'; document.body.style.paddingBottom = ''; }
+  const im = s.interrupted_moves || [], ie = document.getElementById('interrupted');
+  if (im.length) {
+    ie.style.display = '';
+    ie.innerHTML = `<b>A move was interrupted.</b> <span class="sub">MacCluster was quit while these ran on the worker, so they aren't running anywhere now.</span>` +
+      im.map(m => `<div style="margin-top:8px;display:flex;gap:10px;align-items:center"><code style="flex:1">${esc(m.tool + ' ' + m.args.join(' '))}</code><span class="sub">${esc(m.cwd)}</span>
+        <button class="move" onclick="moveAction('restart_here', ${m.mover}, this)">Start here again</button>
+        <button class="move" onclick="moveAction('dismiss_move', ${m.mover}, this)">Dismiss</button></div>`).join('');
+  } else ie.style.display = 'none';
   const hz = s.hosting, he = document.getElementById('hosting');
   if (hz) {
     he.style.display = '';

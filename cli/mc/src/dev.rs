@@ -234,8 +234,26 @@ pub async fn dev(home: &Path, args: DevArgs) -> Result<i32> {
 
     let mut cancelled = false;
     let (mut stdout, mut stderr) = (std::io::stdout(), std::io::stderr());
+    // Quit/kill (SIGTERM) or a closed terminal (SIGHUP): stop the job on the
+    // worker cleanly. For a move this is an error, so the caller restarts
+    // the job on this Mac instead of leaving it running nowhere.
+    let moving = std::env::var_os("MC_MOVE").is_some();
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut hup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
     loop {
         tokio::select! {
+            _ = term.recv() => {
+                let _ = out.send(Message::Cancel { job_id }).await;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                if moving { bail!("mc was asked to quit (SIGTERM)"); }
+                return Ok(143);
+            }
+            _ = hup.recv() => {
+                let _ = out.send(Message::Cancel { job_id }).await;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                if moving { bail!("mc's terminal closed (SIGHUP)"); }
+                return Ok(129);
+            }
             m = inbox.recv() => match m {
                 Some(Ok(Some(Message::Output { stream, data, .. }))) => match stream {
                     Stream::Stdout => { stdout.write_all(data.as_bytes())?; stdout.flush()?; }

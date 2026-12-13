@@ -422,3 +422,30 @@ memory, what it carries for each Mac, the jobs it runs) and SSD Wear, read
 from `hosting` and the native SMART figures above. Only if every native
 read fails and `mc` reports smartctl missing does Studio install
 smartmontools through Homebrew on its own, and the SSD Wear screen says so.
+
+## 27. What if MacCluster is force-quit mid-move or while things run remotely?
+
+Michael asked. Checked each case and hardened them:
+- **Swap and memory:** the kernel's job, unaffected.
+- **Moved jobs and their tunnels** live in a detached background `mc auto`
+  process, not in Studio or `mc ui`. Quitting the app leaves them running,
+  and localhost:3000 keeps working.
+- **A move cut off part-way:** the local copy now stays running until the
+  background mover has reached the worker. Only then does the mover stop
+  it. If the worker can't be reached: "MOVE FAILED … nothing changed".
+  Tested.
+- **The mover is quit (SIGTERM) or its terminal closes (SIGHUP):** it
+  cancels the job on the worker and restarts it on this Mac. Tested: the
+  local server is back, the remote one is gone, and the move record is
+  removed.
+- **The mover is killed hard (SIGKILL or a crash):** it can't clean up, so
+  every move is recorded in `moves.json`. On the next launch, `mc ui` and
+  Studio list it under "A move was interrupted", with Start here again
+  (`POST /api/restart_here?mover=`) and Dismiss (`/api/dismiss_move`).
+  Tested.
+- **Processes paused by guard:** each pause records its owner. Guard resumes
+  its own pauses on SIGTERM, SIGHUP or Ctrl-C. Anything whose owner has died
+  is resumed automatically by the next guard start and by `mc ui` within
+  5 s. Tested: a stopped process with a dead owner went from T to S.
+➡️ The app can be quit at any time. The worst case, a hard kill of the
+mover, shows up on the next launch with a single button to fix it.

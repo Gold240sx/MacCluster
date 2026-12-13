@@ -47,6 +47,9 @@ struct Snapshot {
     #[serde(skip)]
     move_log: Option<std::path::PathBuf>,
     worker: Option<WorkerView>,
+    /// Moves whose background process died (force-quit, crash): the job
+    /// runs nowhere until restarted here or moved again.
+    interrupted_moves: Vec<crate::procs::ActiveMove>,
     /// When this Mac is itself a worker: what its agent runs for other Macs.
     hosting: Option<mc_protocol::Hosting>,
     error: Option<String>,
@@ -137,8 +140,13 @@ pub async fn ui(home: &Path, args: UiArgs) -> Result<i32> {
             if let Ok(u) = tokio::task::spawn_blocking(crate::procs::units).await {
                 st.lock().unwrap().units = u;
             }
+            // Anything paused by a guard that has since died is resumed.
+            let _ = tokio::task::spawn_blocking(crate::procs::resume_orphans).await;
             if let Ok(p) = tokio::task::spawn_blocking(crate::procs::paused_list).await {
                 st.lock().unwrap().paused = p;
+            }
+            if let Ok(m) = tokio::task::spawn_blocking(crate::procs::interrupted_moves).await {
+                st.lock().unwrap().interrupted_moves = m;
             }
             let log = st.lock().unwrap().move_log.clone();
             if let Some(log) = log {
@@ -220,6 +228,30 @@ pub async fn ui(home: &Path, args: UiArgs) -> Result<i32> {
                                 Ok(Err(e)) => format!("Couldn't resume: {e:#}"),
                                 Err(e) => format!("Couldn't resume: {e}"),
                             },
+                            _ => "not allowed".to_string(),
+                        };
+                        ("application/json", serde_json::json!({ "message": msg }).to_string())
+                    } else if method == "POST" && (path.starts_with("/api/restart_here") || path.starts_with("/api/dismiss_move")) {
+                        let mover = path.split("mover=").nth(1).and_then(|p| p.split('&').next()).and_then(|p| p.parse::<u32>().ok());
+                        let restart = path.starts_with("/api/restart_here");
+                        let msg = match (authed, mover) {
+                            (true, Some(m)) => {
+                                let r = tokio::task::spawn_blocking(move || {
+                                    if restart {
+                                        crate::procs::restart_here(m)
+                                    } else {
+                                        crate::procs::dismiss_move(m);
+                                        Ok("Dismissed".to_string())
+                                    }
+                                })
+                                .await;
+                                state.lock().unwrap().interrupted_moves.retain(|x| x.mover != m);
+                                match r {
+                                    Ok(Ok(m)) => m,
+                                    Ok(Err(e)) => format!("Couldn't restart: {e:#}"),
+                                    Err(e) => format!("Couldn't restart: {e}"),
+                                }
+                            }
                             _ => "not allowed".to_string(),
                         };
                         ("application/json", serde_json::json!({ "message": msg }).to_string())

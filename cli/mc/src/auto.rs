@@ -212,7 +212,7 @@ fn dirs_home() -> PathBuf {
 }
 
 /// The real `tool` on PATH, skipping our shims.
-fn real_tool(tool: &str) -> Result<PathBuf> {
+pub(crate) fn real_tool(tool: &str) -> Result<PathBuf> {
     let shims = shim_dir();
     let path = std::env::var_os("PATH").unwrap_or_default();
     for dir in std::env::split_paths(&path) {
@@ -281,9 +281,15 @@ pub async fn auto(home: &Path, tool: String, args: Vec<String>) -> Result<i32> {
     if route == Route::Local {
         return exec_local(&tool, &args);
     }
-    // Started by "Move to worker": the local copy is already stopped, so say
-    // loudly if the move fails and restart it here rather than leave nothing.
+    // Started by "Move to worker". The local copy (MC_MOVE_STOP) keeps
+    // running until the worker is confirmed, so a move that fails early
+    // changes nothing; one that fails later restarts it here.
     let moving = std::env::var_os("MC_MOVE").is_some();
+    let stop_pid: Option<u32> = std::env::var("MC_MOVE_STOP")
+        .ok()
+        .and_then(|p| p.parse().ok());
+    // Older callers stopped the local copy before starting us.
+    let restart_on_fail = stop_pid.is_none();
     let worker = match worker_reachable(home).await {
         Some(w) => w,
         None if moving => {
@@ -292,8 +298,15 @@ pub async fn auto(home: &Path, tool: String, args: Vec<String>) -> Result<i32> {
             match tokio::time::timeout(Duration::from_secs(10), crate::open_paired(home, on)).await
             {
                 Ok(Ok(w)) => w.session.server.name.clone(),
-                Ok(Err(e)) => return move_failed(&tool, &args, &format!("{e:#}")),
-                Err(_) => return move_failed(&tool, &args, "the worker didn't answer in 10 s"),
+                Ok(Err(e)) => return move_failed(&tool, &args, &format!("{e:#}"), restart_on_fail),
+                Err(_) => {
+                    return move_failed(
+                        &tool,
+                        &args,
+                        "the worker didn't answer in 10 s",
+                        restart_on_fail,
+                    )
+                }
             }
         }
         None => {
@@ -370,6 +383,27 @@ pub async fn auto(home: &Path, tool: String, args: Vec<String>) -> Result<i32> {
             format!(", forwarding port {}", ports.join(", "))
         }
     );
+    if moving {
+        if let Some(pid) = stop_pid {
+            eprintln!("mc: {worker} is ready; stopping the copy on this Mac (pid {pid})");
+            tokio::task::spawn_blocking(move || crate::procs::stop_tree(pid)).await?;
+        }
+        crate::procs::record_move(crate::procs::ActiveMove {
+            mover: std::process::id(),
+            tool: tool.clone(),
+            args: args.clone(),
+            cwd: cwd.clone(),
+            ports: std::env::var("MC_PORTS")
+                .unwrap_or_default()
+                .split(',')
+                .filter_map(|p| p.trim().parse().ok())
+                .collect(),
+            at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+        });
+    }
     let result = dev::dev(
         home,
         DevArgs {
@@ -382,8 +416,11 @@ pub async fn auto(home: &Path, tool: String, args: Vec<String>) -> Result<i32> {
         },
     )
     .await;
+    if moving {
+        crate::procs::forget_move(std::process::id());
+    }
     match result {
-        Err(e) if moving => move_failed(&tool, &args, &format!("{e:#}")),
+        Err(e) if moving => move_failed(&tool, &args, &format!("{e:#}"), true),
         other => other,
     }
 }
@@ -522,9 +559,17 @@ fn xcodebuild_command(args: &[String]) -> Vec<String> {
     ]
 }
 
-/// A move didn't work: explain why, then run the tool here again.
-fn move_failed(tool: &str, args: &[String], why: &str) -> Result<i32> {
+/// A move didn't work: explain why. If the local copy was already
+/// stopped, run the tool here again; otherwise it never stopped.
+fn move_failed(tool: &str, args: &[String], why: &str, restart: bool) -> Result<i32> {
     eprintln!("mc: MOVE FAILED: {why}");
+    if !restart {
+        eprintln!(
+            "mc: nothing changed; `{tool} {}` is still running on this Mac",
+            args.join(" ")
+        );
+        return Ok(1);
+    }
     eprintln!(
         "mc: restarting `{tool} {}` on this Mac so you can keep working",
         args.join(" ")

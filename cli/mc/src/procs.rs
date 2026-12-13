@@ -695,22 +695,141 @@ pub fn plan_move(pid: u32) -> Result<MovePlan> {
     })
 }
 
-/// Stop a unit here and restart it on the worker in the background.
-pub fn execute_move(plan: &MovePlan) -> Result<()> {
-    use std::os::unix::process::CommandExt;
-    // Stop the whole tree, children first.
-    let tree = descendants(plan.pid);
+/// Stop a process tree (children first) and wait up to 10 s for it to
+/// release its ports; SIGKILL whatever is left.
+pub fn stop_tree(pid: u32) {
+    let tree = descendants(pid);
     for p in tree.iter().rev() {
         // SAFETY: plain syscall.
         unsafe { libc::kill(*p as libc::pid_t, libc::SIGTERM) };
     }
-    // Wait for its ports to be released (up to 10 s).
     for _ in 0..50 {
-        if listening_ports(&tree).is_empty() {
+        let alive = tree
+            .iter()
+            // SAFETY: signal 0 only checks the process exists.
+            .any(|p| unsafe { libc::kill(*p as libc::pid_t, 0) } == 0);
+        if !alive || listening_ports(&tree).is_empty() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
+    for p in &tree {
+        // SAFETY: plain syscall; harmless if already gone.
+        unsafe { libc::kill(*p as libc::pid_t, libc::SIGKILL) };
+    }
+}
+
+/// A move in progress, recorded so a crash of the mover can be noticed and
+/// undone on the next launch of mc ui / Studio.
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq)]
+pub struct ActiveMove {
+    /// The background `mc auto` process carrying the job and its tunnels.
+    pub mover: u32,
+    pub tool: String,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub ports: Vec<u16>,
+    pub at: u64,
+}
+
+fn moves_file() -> PathBuf {
+    mc_security::default_home().join("moves.json")
+}
+
+fn load_moves() -> Vec<ActiveMove> {
+    std::fs::read(moves_file())
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_moves(v: &[ActiveMove]) {
+    let f = moves_file();
+    if let Some(d) = f.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::write(f, serde_json::to_vec_pretty(v).unwrap_or_default());
+}
+
+pub fn record_move(m: ActiveMove) {
+    let mut v = load_moves();
+    v.retain(|x| x.mover != m.mover);
+    v.push(m);
+    save_moves(&v);
+}
+
+/// Drop an interrupted move without restarting it.
+pub fn dismiss_move(mover: u32) {
+    forget_move(mover)
+}
+
+pub fn forget_move(mover: u32) {
+    let mut v = load_moves();
+    v.retain(|x| x.mover != mover);
+    save_moves(&v);
+}
+
+fn mc_alive(pid: u32) -> bool {
+    // SAFETY: signal 0 only checks the process exists.
+    let exists = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
+    exists && args_of(pid).contains("mc")
+}
+
+/// Moves whose background process died without finishing or rolling back
+/// (force-quit, crash): the job runs nowhere until restarted.
+pub fn interrupted_moves() -> Vec<ActiveMove> {
+    load_moves()
+        .into_iter()
+        .filter(|m| !mc_alive(m.mover))
+        .collect()
+}
+
+/// Start an interrupted move's command again on this Mac, detached.
+pub fn restart_here(mover: u32) -> Result<String> {
+    use std::os::unix::process::CommandExt;
+    let m = load_moves()
+        .into_iter()
+        .find(|m| m.mover == mover)
+        .context("that move isn't recorded any more")?;
+    let log = mc_security::default_home()
+        .join("logs")
+        .join(format!("restart-{}.log", m.mover));
+    if let Some(d) = log.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let f = std::fs::File::create(&log)?;
+    let tool = crate::auto::real_tool(&m.tool).unwrap_or_else(|_| PathBuf::from(&m.tool));
+    let mut cmd = Command::new(tool);
+    cmd.args(&m.args)
+        .current_dir(&m.cwd)
+        .env("MC_LOCAL", "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(f.try_clone()?)
+        .stderr(f);
+    // SAFETY: setsid in the child only.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    cmd.spawn()
+        .with_context(|| format!("starting {} in {}", m.tool, m.cwd.display()))?;
+    forget_move(mover);
+    Ok(format!(
+        "Started `{} {}` on this Mac again (log: {})",
+        m.tool,
+        m.args.join(" "),
+        log.display()
+    ))
+}
+
+/// Stop a unit here and restart it on the worker in the background.
+pub fn execute_move(plan: &MovePlan) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    // The local copy is stopped by the mover itself, only once it has
+    // reached the worker. If this process (mc ui, Studio) quits mid-move,
+    // nothing is left half done.
     if let Some(dir) = plan.log.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -733,6 +852,7 @@ pub fn execute_move(plan: &MovePlan) -> Result<()> {
     }
     cmd.env_remove("MC_LOCAL")
         .env("MC_MOVE", "1")
+        .env("MC_MOVE_STOP", plan.pid.to_string())
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
@@ -907,6 +1027,9 @@ pub struct Paused {
     pub pids: Vec<u32>,
     pub memory: u64,
     pub at: u64,
+    /// The mc process that paused it; if that dies, it's resumed.
+    #[serde(default)]
+    pub owner: u32,
 }
 
 fn paused_file() -> PathBuf {
@@ -977,6 +1100,7 @@ pub fn pause(pid: u32, name: &str, memory: u64) -> Result<Paused> {
         pids,
         memory,
         at,
+        owner: std::process::id(),
     };
     let mut list = paused_list();
     list.retain(|p| p.pid != pid);
@@ -998,6 +1122,30 @@ pub fn resume(pid: u32) -> Result<String> {
     list.retain(|p| p.pid != pid);
     save_paused(&list)?;
     Ok(name)
+}
+
+/// Resume everything paused by an mc process that has since died (crash,
+/// force-quit), so nothing stays frozen with no one watching it.
+pub fn resume_orphans() -> Vec<String> {
+    let mut names = Vec::new();
+    for p in paused_list() {
+        if p.owner == 0 || !mc_alive(p.owner) {
+            if let Ok(n) = resume(p.pid) {
+                names.push(n);
+            }
+        }
+    }
+    names
+}
+
+/// Resume everything this process paused (on a clean shutdown).
+pub fn resume_mine() -> Vec<String> {
+    let me = std::process::id();
+    paused_list()
+        .into_iter()
+        .filter(|p| p.owner == me)
+        .filter_map(|p| resume(p.pid).ok())
+        .collect()
 }
 
 /// Remembers recent memory per unit to find the fastest grower.
