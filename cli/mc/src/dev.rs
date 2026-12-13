@@ -1,0 +1,444 @@
+//! `mc dev`: run a project's dev server (or any long job) on another Mac.
+//!
+//! 1. Sync the project to the worker (only changed files travel).
+//! 2. Start the command there, in the same sub-folder you ran `mc dev` from.
+//! 3. Keep syncing as you save.
+//! 4. Forward ports so `localhost:3000` on this Mac reaches the worker.
+
+use crate::{open_paired, Worker};
+use anyhow::{anyhow, bail, Context, Result};
+use clap::Args;
+use mc_protocol::{Message, RunRequest, Stream};
+use mc_sync::{chunks, entry_for, scan, Filter};
+use mc_transport::session::Session;
+use mc_transport::{read_message, write_message};
+use notify_debouncer_mini::{new_debouncer, notify::RecursiveMode};
+use std::io::Write;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+
+#[derive(Args)]
+pub struct DevArgs {
+    /// Which paired Mac to use. Optional if only one is paired.
+    #[arg(long)]
+    on: Option<String>,
+    /// Port to forward, as PORT or LOCAL:REMOTE. Repeatable.
+    #[arg(short, long = "port", value_name = "PORT")]
+    ports: Vec<String>,
+    /// Project root to sync (default: the enclosing git repository).
+    #[arg(long)]
+    root: Option<PathBuf>,
+    /// Sync once and run, without watching for changes.
+    #[arg(long)]
+    no_watch: bool,
+    /// Environment variables for the job, as KEY=VALUE.
+    #[arg(long = "env", value_name = "KEY=VALUE")]
+    env: Vec<String>,
+    /// The command to run, e.g. `pnpm dev`.
+    #[arg(trailing_var_arg = true, required = true, allow_hyphen_values = true)]
+    command: Vec<String>,
+}
+
+pub async fn dev(home: &Path, args: DevArgs) -> Result<i32> {
+    let here = std::env::current_dir()?.canonicalize()?;
+    let root = match &args.root {
+        Some(r) => r
+            .canonicalize()
+            .with_context(|| format!("opening {}", r.display()))?,
+        None => find_root(&here),
+    };
+    let ports = args
+        .ports
+        .iter()
+        .map(|p| parse_port(p))
+        .collect::<Result<Vec<_>>>()?;
+    let env = args
+        .env
+        .iter()
+        .map(|kv| {
+            kv.split_once('=')
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .ok_or_else(|| anyhow!("--env needs KEY=VALUE, got {kv}"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    let Worker {
+        session,
+        target,
+        id,
+        me,
+    } = open_paired(home, args.on.clone()).await?;
+    let worker_name = session.server.name.clone();
+    let (addr, server_fp) = (session.addr, session.server_fp.clone());
+    let filter = Filter::new(&root)?;
+    let workspace = workspace_name(&root);
+    let rel_cwd = if here.starts_with(filter.root()) {
+        filter.rel(&here)
+    } else {
+        None
+    };
+
+    // One task writes, one task reads, so neither side can lose a frame.
+    let (mut rd, mut wr) = tokio::io::split(session.stream);
+    let (out, mut out_rx) = mpsc::channel::<Message>(256);
+    tokio::spawn(async move {
+        while let Some(m) = out_rx.recv().await {
+            if write_message(&mut wr, &m).await.is_err() {
+                break;
+            }
+        }
+    });
+    let (in_tx, mut inbox) = mpsc::channel::<Result<Option<Message>>>(256);
+    tokio::spawn(async move {
+        loop {
+            let m = read_message(&mut rd).await;
+            let end = !matches!(m, Ok(Some(_)));
+            if in_tx.send(m).await.is_err() || end {
+                break;
+            }
+        }
+    });
+
+    // 1. Initial sync.
+    let started = Instant::now();
+    eprintln!("mc: syncing {} to {worker_name}...", root.display());
+    let filter = Arc::new(std::sync::Mutex::new(filter));
+    let f2 = filter.clone();
+    let files = tokio::task::spawn_blocking(move || scan(&f2.lock().unwrap())).await??;
+    let total_bytes: u64 = files.iter().map(|f| f.size).sum();
+    let file_count = files.len();
+    out.send(Message::SyncManifest {
+        workspace: workspace.clone(),
+        files,
+    })
+    .await?;
+    let need = match expect(&mut inbox).await? {
+        Message::SyncNeed { paths } => paths,
+        other => bail!("unexpected reply to sync: {other:?}"),
+    };
+    let mut sent_bytes = 0u64;
+    for rel in &need {
+        let abs = filter.lock().unwrap().root().join(rel);
+        sent_bytes += put_file(&out, &workspace, rel, &abs).await?;
+    }
+    out.send(Message::SyncCommit {
+        workspace: workspace.clone(),
+    })
+    .await?;
+    let (written, deleted) = match expect(&mut inbox).await? {
+        Message::SyncDone { written, deleted } => (written, deleted),
+        other => bail!("unexpected reply to sync: {other:?}"),
+    };
+    eprintln!(
+        "mc: {file_count} files ({}) in sync; sent {written} changed ({}), removed {deleted}, in {:.1}s",
+        human(total_bytes),
+        human(sent_bytes),
+        started.elapsed().as_secs_f64()
+    );
+
+    // 2. Keep syncing.
+    let _watcher = if args.no_watch {
+        None
+    } else {
+        Some(watch(filter.clone(), out.clone(), workspace.clone())?)
+    };
+
+    // 3. Forward ports.
+    for (local, remote) in ports {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", local))
+            .await
+            .with_context(|| format!("port {local} is already in use on this Mac; stop the local dev server or use --port {}:{remote}", local + 1))?;
+        eprintln!("mc: http://localhost:{local} -> {worker_name}:{remote}");
+        let (id, me, fp) = (id.clone_identity(), me.clone(), server_fp.clone());
+        tokio::spawn(async move {
+            while let Ok((sock, _)) = listener.accept().await {
+                let (id, me, fp) = (id.clone_identity(), me.clone(), fp.clone());
+                tokio::spawn(async move {
+                    if let Err(e) = tunnel(sock, &id, &me, addr, &fp, remote).await {
+                        eprintln!("mc: port {local}: {e:#}");
+                    }
+                });
+            }
+        });
+    }
+
+    // 4. Run.
+    let job_id = uuid::Uuid::new_v4();
+    let (program, rest) = args.command.split_first().context("no command given")?;
+    out.send(Message::Run(RunRequest {
+        job_id,
+        workspace: Some(workspace.clone()),
+        program: program.clone(),
+        args: rest.to_vec(),
+        cwd: rel_cwd,
+        env,
+    }))
+    .await?;
+
+    let mut cancelled = false;
+    let (mut stdout, mut stderr) = (std::io::stdout(), std::io::stderr());
+    loop {
+        tokio::select! {
+            m = inbox.recv() => match m {
+                Some(Ok(Some(Message::Output { stream, data, .. }))) => match stream {
+                    Stream::Stdout => { stdout.write_all(data.as_bytes())?; stdout.flush()?; }
+                    Stream::Stderr => { stderr.write_all(data.as_bytes())?; stderr.flush()?; }
+                },
+                Some(Ok(Some(Message::Exit { code, .. }))) => return Ok(if cancelled { 130 } else { code.unwrap_or(1) }),
+                Some(Ok(Some(Message::Error { message, .. }))) => eprintln!("mc: {message}"),
+                Some(Ok(Some(_))) => {}
+                Some(Ok(None)) | None => bail!("connection to {target} closed"),
+                Some(Err(e)) => return Err(e),
+            },
+            _ = tokio::signal::ctrl_c() => {
+                if cancelled { return Ok(130); }
+                cancelled = true;
+                eprintln!("\nmc: stopping on {worker_name} (Ctrl-C again to leave it running)");
+                out.send(Message::Cancel { job_id }).await?;
+            }
+        }
+    }
+}
+
+/// Wait for the next message, surfacing agent errors.
+async fn expect(inbox: &mut mpsc::Receiver<Result<Option<Message>>>) -> Result<Message> {
+    match inbox.recv().await {
+        Some(Ok(Some(Message::Error { message, .. }))) => bail!("{message}"),
+        Some(Ok(Some(m))) => Ok(m),
+        Some(Err(e)) => Err(e),
+        _ => bail!("connection closed"),
+    }
+}
+
+/// Send one file in chunks. Returns bytes sent.
+async fn put_file(
+    out: &mpsc::Sender<Message>,
+    workspace: &str,
+    rel: &str,
+    abs: &Path,
+) -> Result<u64> {
+    let abs2 = abs.to_path_buf();
+    let meta = std::fs::metadata(abs)?;
+    let mode = {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            meta.permissions().mode() & 0o777
+        }
+        #[cfg(not(unix))]
+        {
+            0o644
+        }
+    };
+    let parts = tokio::task::spawn_blocking(move || chunks(&abs2)).await??;
+    for (data, append, last) in parts {
+        out.send(Message::FilePut {
+            workspace: workspace.into(),
+            path: rel.into(),
+            mode,
+            data,
+            append,
+            last,
+        })
+        .await?;
+    }
+    Ok(meta.len())
+}
+
+/// Watch the project and stream changes to the worker.
+fn watch(
+    filter: Arc<std::sync::Mutex<Filter>>,
+    out: mpsc::Sender<Message>,
+    workspace: String,
+) -> Result<notify_debouncer_mini::Debouncer<notify_debouncer_mini::notify::RecommendedWatcher>> {
+    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<PathBuf>>();
+    let mut debouncer = new_debouncer(
+        Duration::from_millis(150),
+        move |res: notify_debouncer_mini::DebounceEventResult| match res {
+            Ok(notify_debouncer_mini::DebouncedEventBatch::Events(events)) => {
+                let _ = tx.send(events.into_iter().map(|e| e.path).collect());
+            }
+            Ok(_) => eprintln!("mc: too many changes at once to track; restart mc dev to resync"),
+            Err(e) => eprintln!("mc: file watching error: {e}"),
+        },
+    )?;
+    let root = filter.lock().unwrap().root().to_path_buf();
+    debouncer.watcher().watch(&root, RecursiveMode::Recursive)?;
+    tokio::spawn(async move {
+        while let Some(mut paths) = rx.recv().await {
+            paths.sort();
+            paths.dedup();
+            if paths
+                .iter()
+                .any(|p| p.file_name().is_some_and(|n| n == ".gitignore"))
+            {
+                let _ = filter.lock().unwrap().reload();
+            }
+            let mut changed = 0;
+            for p in paths {
+                let (rel, wanted, is_dir) = {
+                    let f = filter.lock().unwrap();
+                    let is_dir = p.is_dir();
+                    (f.rel(&p), f.wanted(&p, is_dir), is_dir)
+                };
+                let (Some(rel), true) = (rel, wanted) else {
+                    continue;
+                };
+                if rel.is_empty() {
+                    continue;
+                }
+                let res = if is_dir {
+                    // A folder appeared (e.g. moved in): send everything in it.
+                    let f = filter.clone();
+                    let entries = tokio::task::spawn_blocking(move || {
+                        let f = f.lock().unwrap();
+                        let mut v = Vec::new();
+                        for e in scan(&f).unwrap_or_default() {
+                            if e.path.starts_with(&format!("{rel}/")) {
+                                v.push(e.path);
+                            }
+                        }
+                        v
+                    })
+                    .await
+                    .unwrap_or_default();
+                    let root = filter.lock().unwrap().root().to_path_buf();
+                    let mut r = Ok(0);
+                    for rel in entries {
+                        r = put_file(&out, &workspace, &rel, &root.join(&rel)).await;
+                        if r.is_err() {
+                            break;
+                        }
+                    }
+                    r
+                } else if p.is_file() {
+                    let exists = entry_for(&filter.lock().unwrap(), &p)
+                        .ok()
+                        .flatten()
+                        .is_some();
+                    if exists {
+                        put_file(&out, &workspace, &rel, &p).await
+                    } else {
+                        Ok(0)
+                    }
+                } else {
+                    out.send(Message::FileDelete {
+                        workspace: workspace.clone(),
+                        path: rel,
+                    })
+                    .await
+                    .map(|_| 0)
+                    .map_err(Into::into)
+                };
+                if res.is_ok() {
+                    changed += 1;
+                }
+            }
+            if changed > 0 {
+                eprintln!(
+                    "mc: synced {changed} change{}",
+                    if changed == 1 { "" } else { "s" }
+                );
+            }
+        }
+    });
+    Ok(debouncer)
+}
+
+/// Carry one local TCP connection to `remote_port` on the worker.
+async fn tunnel(
+    mut sock: tokio::net::TcpStream,
+    id: &mc_security::Identity,
+    me: &mc_protocol::MachineInfo,
+    addr: SocketAddr,
+    expected_fp: &str,
+    remote_port: u16,
+) -> Result<()> {
+    let _ = sock.set_nodelay(true);
+    let mut s = Session::open(id, me, &[addr]).await?;
+    if s.server_fp != expected_fp {
+        bail!("worker identity changed; refusing to forward");
+    }
+    write_message(&mut s.stream, &Message::Forward { port: remote_port }).await?;
+    match read_message(&mut s.stream).await? {
+        Some(Message::ForwardReady) => {}
+        Some(Message::Error { message, .. }) => bail!("{message}"),
+        other => bail!("unexpected reply: {other:?}"),
+    }
+    let _ = tokio::io::copy_bidirectional(&mut sock, &mut s.stream).await;
+    Ok(())
+}
+
+fn parse_port(p: &str) -> Result<(u16, u16)> {
+    let parse = |x: &str| {
+        x.parse::<u16>()
+            .map_err(|_| anyhow!("bad port {p:?}; use PORT or LOCAL:REMOTE"))
+    };
+    Ok(match p.split_once(':') {
+        Some((l, r)) => (parse(l)?, parse(r)?),
+        None => (parse(p)?, parse(p)?),
+    })
+}
+
+/// The enclosing git repository, or the current folder.
+fn find_root(here: &Path) -> PathBuf {
+    here.ancestors()
+        .find(|d| d.join(".git").exists())
+        .unwrap_or(here)
+        .to_path_buf()
+}
+
+/// Stable, safe folder name for this project on the worker.
+fn workspace_name(root: &Path) -> String {
+    let base: String = root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("project")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(60)
+        .collect();
+    let h = mc_security::fingerprint(root.to_string_lossy().as_bytes());
+    format!("{}-{}", base.trim_start_matches(['.', '_', '-']), &h[..8])
+}
+
+fn human(b: u64) -> String {
+    match b {
+        b if b >= 1 << 30 => format!("{:.1} GB", b as f64 / (1u64 << 30) as f64),
+        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
+        b if b >= 1 << 10 => format!("{:.0} KB", b as f64 / 1024.0),
+        b => format!("{b} B"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ports_parse() {
+        assert_eq!(parse_port("3000").unwrap(), (3000, 3000));
+        assert_eq!(parse_port("3001:3000").unwrap(), (3001, 3000));
+        assert!(parse_port("x").is_err());
+    }
+
+    #[test]
+    fn workspace_names_are_safe_and_stable() {
+        let n = workspace_name(Path::new("/Users/m/2026 Projects/Business_In_A_Box"));
+        assert!(n.starts_with("Business_In_A_Box-"));
+        assert!(mc_sync::safe_name(&n).is_ok());
+        assert_eq!(
+            n,
+            workspace_name(Path::new("/Users/m/2026 Projects/Business_In_A_Box"))
+        );
+    }
+}

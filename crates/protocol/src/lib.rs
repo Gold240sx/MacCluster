@@ -38,11 +38,25 @@ pub struct MachineInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunRequest {
     pub job_id: Uuid,
+    /// Synced workspace to run in. When set, `cwd` is relative to it.
+    #[serde(default)]
+    pub workspace: Option<String>,
     pub program: String,
     pub args: Vec<String>,
     /// Working directory on the worker, relative to the job workspace.
     pub cwd: Option<String>,
     pub env: Vec<(String, String)>,
+}
+
+/// One file in a sync manifest. Paths are relative and use `/`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub path: String,
+    /// Hex SHA-256 of the contents.
+    pub hash: String,
+    pub size: u64,
+    /// Unix permission bits.
+    pub mode: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +80,43 @@ pub enum Message {
         proof: String,
     },
     Paired,
+    /// Full list of the client's files. The agent answers with `SyncNeed`
+    /// and removes files it synced earlier that are no longer listed.
+    SyncManifest {
+        workspace: String,
+        files: Vec<FileEntry>,
+    },
+    SyncNeed {
+        paths: Vec<String>,
+    },
+    /// Part of a file's contents (base64). The first part has `append`
+    /// false; the file is moved into place when `last` is true.
+    FilePut {
+        workspace: String,
+        path: String,
+        mode: u32,
+        data: String,
+        append: bool,
+        last: bool,
+    },
+    FileDelete {
+        workspace: String,
+        path: String,
+    },
+    /// Sent after the initial file puts; the agent answers `SyncDone`.
+    SyncCommit {
+        workspace: String,
+    },
+    SyncDone {
+        written: u64,
+        deleted: u64,
+    },
+    /// First message on a connection that should become a raw TCP tunnel
+    /// to `localhost:port` on the agent's Mac.
+    Forward {
+        port: u16,
+    },
+    ForwardReady,
     Run(RunRequest),
     Output {
         job_id: Uuid,
@@ -95,6 +146,7 @@ mod tests {
         let msgs = vec![
             Message::Run(RunRequest {
                 job_id: id,
+                workspace: None,
                 program: "npm".into(),
                 args: vec!["test".into()],
                 cwd: None,

@@ -6,6 +6,7 @@ members = [
     "crates/transport",
     "crates/discovery",
     "crates/security",
+    "crates/sync",
     "crates/agent",
     "cli/mc",
 ]
@@ -34,6 +35,9 @@ mdns-sd = "0.22"
 dirs = "6"
 hex = "0.4"
 libc = "0.2"
+ignore = "0.4"
+notify-debouncer-mini = "0.8"
+base64 = "0.22"
 hostname = "0.4"
 tempfile = "3"
 mc-protocol = { path = "crates/protocol" }
@@ -41,3 +45,4 @@ mc-core = { path = "crates/core" }
 mc-transport = { path = "crates/transport" }
 mc-discovery = { path = "crates/discovery" }
 mc-security = { path = "crates/security" }
+mc-sync = { path = "crates/sync" }

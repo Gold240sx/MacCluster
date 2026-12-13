@@ -31,6 +31,7 @@ fn run(program: &str, args: &[&str]) -> Message {
         program: program.into(),
         args: args.iter().map(|s| s.to_string()).collect(),
         cwd: None,
+        workspace: None,
         env: vec![("MC_TEST".into(), "yes".into())],
     })
 }

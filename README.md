@@ -13,6 +13,7 @@ heavy work (test suites, builds, dependency installs) to an idle desktop.
 | `crates/transport` | Framed, encrypted connections |
 | `crates/discovery` | Bonjour discovery of agents |
 | `crates/security` | Machine identity and pairing |
+| `crates/sync` | Content-addressed project sync |
 | `crates/agent` | `mc-agent`, the worker that runs jobs |
 | `cli/mc` | `mc`, the command-line client |
 | `apps/studio` | SwiftUI app (later milestone) |
@@ -21,7 +22,7 @@ heavy work (test suites, builds, dependency installs) to an idle desktop.
 
 1. **Repo setup** ✓
 2. **Foundation** ✓ discovery, pairing, encrypted transport, `mc run` with streamed logs
-3. **Real test runs:** incremental project sync, per-worker Node, Jest/Vitest
+3. **Offload dev work:** `mc dev` syncs a project, runs its dev server on the worker and forwards ports ([docs/mc-dev.md](docs/mc-dev.md)); then test runners
 4. **Smart scheduling:** profiling, adaptive concurrency, automatic machine choice
 
 ## Try it

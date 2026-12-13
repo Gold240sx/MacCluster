@@ -46,6 +46,14 @@ pub struct Identity {
 }
 
 impl Identity {
+    pub fn clone_identity(&self) -> Self {
+        Self {
+            cert_der: self.cert_der.clone(),
+            key_der: self.key_der.clone(),
+            fingerprint: self.fingerprint.clone(),
+        }
+    }
+
     /// Load this machine's identity from `dir`, creating it on first use.
     pub fn load_or_create(dir: &Path) -> Result<Self> {
         fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;

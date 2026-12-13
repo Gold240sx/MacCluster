@@ -3,7 +3,9 @@
 use anyhow::{bail, Result};
 use mc_protocol::{MachineInfo, Message, RunRequest, Stream, PROTOCOL_VERSION};
 use mc_security::{Identity, PairingCode, Peer, TrustStore};
+use mc_sync::Workspace;
 use mc_transport::{read_message, tls, write_message};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -16,6 +18,8 @@ pub struct Agent {
     pub identity: Identity,
     pub machine: MachineInfo,
     pub home: PathBuf,
+    /// Where synced projects live on this Mac.
+    pub workspaces: PathBuf,
     trust: Mutex<TrustStore>,
     pairing: Mutex<PairingCode>,
     /// Called with each new pairing code so it can be shown to the user.
@@ -32,14 +36,25 @@ impl Agent {
         let trust = TrustStore::load(&home)?;
         let pairing = PairingCode::generate();
         on_code(pairing.code());
+        let workspaces = dirs_home()
+            .unwrap_or_else(|| home.clone())
+            .join("MacCluster")
+            .join("workspaces");
         Ok(Self {
             identity,
             machine,
             home,
+            workspaces,
             trust: Mutex::new(trust),
             pairing: Mutex::new(pairing),
             on_code,
         })
+    }
+
+    /// Use a different folder for synced workspaces.
+    pub fn with_workspaces(mut self, dir: PathBuf) -> Self {
+        self.workspaces = dir;
+        self
     }
 
     /// The current pairing code (for tests and status output).
@@ -63,29 +78,49 @@ impl Agent {
 
     async fn handle(&self, acceptor: &tls::TlsAcceptor, tcp: TcpStream) -> Result<()> {
         let _ = tcp.set_nodelay(true);
-        let (stream, client_fp) = tls::accept(acceptor, tcp).await.map_err(|e| {
+        let (mut stream, client_fp) = tls::accept(acceptor, tcp).await.map_err(|e| {
             e.context(
                 "TLS handshake failed. If this repeats as soon as a client connects, the macOS \
                  firewall is probably cutting connections to mc-agent; see docs/try-foundation.md",
             )
         })?;
-        let (mut rd, mut wr) = tokio::io::split(stream);
-        let client = match read_message(&mut rd).await? {
+        let client = match read_message(&mut stream).await? {
             Some(Message::Hello { machine, .. }) => machine,
             other => bail!("expected Hello, got {other:?}"),
         };
         write_message(
-            &mut wr,
+            &mut stream,
             &Message::Hello {
                 protocol_version: PROTOCOL_VERSION,
                 machine: self.machine.clone(),
             },
         )
         .await?;
+        let Some(first) = read_message(&mut stream).await? else {
+            return Ok(());
+        };
+        let trusted = || self.trust.lock().unwrap().is_client(&client_fp);
+        let refusal = |job_id| Message::Error {
+            job_id,
+            message: format!(
+                "{} is not paired with {}; run `mc pair {}` first",
+                client.name, self.machine.name, self.machine.name
+            ),
+        };
+
+        if let Message::Forward { port } = first {
+            if !trusted() {
+                write_message(&mut stream, &refusal(None)).await?;
+                return Ok(());
+            }
+            return forward(stream, port).await;
+        }
 
         // Reading a frame is not cancel-safe, so one task owns the read half
         // and hands complete messages over a channel.
-        let (in_tx, mut inbox) = mpsc::channel::<Message>(16);
+        let (mut rd, mut wr) = tokio::io::split(stream);
+        let (in_tx, mut inbox) = mpsc::channel::<Message>(64);
+        in_tx.send(first).await?;
         tokio::spawn(async move {
             while let Ok(Some(m)) = read_message(&mut rd).await {
                 if in_tx.send(m).await.is_err() {
@@ -94,40 +129,30 @@ impl Agent {
             }
         });
 
+        let mut sync = SyncState::new(self.workspaces.clone());
         while let Some(msg) = inbox.recv().await {
+            if let Message::Pair { proof } = msg {
+                let reply = self.pair(&client, &client_fp, &proof)?;
+                write_message(&mut wr, &reply).await?;
+                continue;
+            }
+            if !trusted() {
+                let job_id = match &msg {
+                    Message::Run(r) => Some(r.job_id),
+                    _ => None,
+                };
+                write_message(&mut wr, &refusal(job_id)).await?;
+                continue;
+            }
             match msg {
-                Message::Pair { proof } => {
-                    let reply = self.pair(&client, &client_fp, &proof)?;
-                    write_message(&mut wr, &reply).await?;
-                }
                 Message::Run(req) => {
-                    if !self.trust.lock().unwrap().is_client(&client_fp) {
-                        let message = format!(
-                            "{} is not paired with {}; run `mc pair {}` first",
-                            client.name, self.machine.name, self.machine.name
-                        );
-                        write_message(
-                            &mut wr,
-                            &Message::Error {
-                                job_id: Some(req.job_id),
-                                message,
-                            },
-                        )
-                        .await?;
-                        continue;
-                    }
-                    tracing::info!(client = %client.name, job = %req.job_id, program = %req.program, "running job");
-                    run_job(req, &mut inbox, &mut wr).await?;
+                    tracing::info!(client = %client.name, job = %req.job_id, program = %req.program, workspace = ?req.workspace, "running job");
+                    run_job(req, &mut inbox, &mut wr, &mut sync).await?;
                 }
                 other => {
-                    write_message(
-                        &mut wr,
-                        &Message::Error {
-                            job_id: None,
-                            message: format!("unexpected message: {other:?}"),
-                        },
-                    )
-                    .await?;
+                    if let Some(reply) = sync.handle(other) {
+                        write_message(&mut wr, &reply).await?;
+                    }
                 }
             }
         }
@@ -169,7 +194,12 @@ impl Agent {
 }
 
 /// Run one job, streaming its output, until it exits or the client cancels.
-async fn run_job<W>(req: RunRequest, inbox: &mut mpsc::Receiver<Message>, wr: &mut W) -> Result<()>
+async fn run_job<W>(
+    req: RunRequest,
+    inbox: &mut mpsc::Receiver<Message>,
+    wr: &mut W,
+    sync: &mut SyncState,
+) -> Result<()>
 where
     W: AsyncWrite + Unpin,
 {
@@ -183,17 +213,22 @@ where
         .kill_on_drop(true);
     #[cfg(unix)]
     cmd.process_group(0);
-    match &req.cwd {
-        Some(dir) => {
-            cmd.current_dir(dir);
-        }
-        None => {
-            if let Some(h) = dirs_home() {
-                cmd.current_dir(h);
+    let cwd = match (&req.workspace, &req.cwd) {
+        (Some(ws), cwd) => {
+            let root = sync.root_of(ws);
+            match cwd.as_deref() {
+                None | Some("") | Some(".") => Ok(root),
+                Some(rel) => mc_sync::safe_join(&root, rel),
             }
         }
-    }
-    let mut child = match cmd.spawn() {
+        (None, Some(dir)) => Ok(PathBuf::from(dir)),
+        (None, None) => Ok(dirs_home().unwrap_or_else(|| PathBuf::from("/"))),
+    };
+    let spawned = cwd.and_then(|dir| {
+        cmd.current_dir(&dir);
+        cmd.spawn().map_err(Into::into)
+    });
+    let mut child = match spawned {
         Ok(c) => c,
         Err(e) => {
             write_message(
@@ -236,7 +271,12 @@ where
                     cancelled = true;
                     kill_group(pid);
                 }
-                Some(_) => {}
+                // Keep syncing edits while the job (e.g. a dev server) runs.
+                Some(other) => {
+                    if let Some(reply) = sync.handle(other) {
+                        write_message(wr, &reply).await?;
+                    }
+                }
             },
         }
     }
@@ -250,6 +290,126 @@ where
     )
     .await?;
     Ok(())
+}
+
+/// Per-connection sync state: the workspaces this client has opened.
+struct SyncState {
+    dir: PathBuf,
+    open: HashMap<String, Workspace>,
+    written: u64,
+    deleted: u64,
+}
+
+impl SyncState {
+    fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            open: HashMap::new(),
+            written: 0,
+            deleted: 0,
+        }
+    }
+
+    fn root_of(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
+    fn ws(&mut self, name: &str) -> Result<&mut Workspace> {
+        if !self.open.contains_key(name) {
+            let ws = Workspace::open(&self.dir, name)?;
+            self.open.insert(name.to_string(), ws);
+        }
+        Ok(self.open.get_mut(name).unwrap())
+    }
+
+    /// Apply a sync message; returns a reply if one is due.
+    fn handle(&mut self, msg: Message) -> Option<Message> {
+        let r: Result<Option<Message>> = (|| {
+            Ok(match msg {
+                Message::SyncManifest { workspace, files } => {
+                    let (paths, deleted) = self.ws(&workspace)?.plan(&files)?;
+                    self.written = 0;
+                    self.deleted = deleted;
+                    Some(Message::SyncNeed { paths })
+                }
+                Message::FilePut {
+                    workspace,
+                    path,
+                    mode,
+                    data,
+                    append,
+                    last,
+                } => {
+                    if self.ws(&workspace)?.put(&path, mode, &data, append, last)? {
+                        self.written += 1;
+                    }
+                    None
+                }
+                Message::FileDelete { workspace, path } => {
+                    self.ws(&workspace)?.delete(&path)?;
+                    None
+                }
+                Message::SyncCommit { workspace } => {
+                    self.ws(&workspace)?.commit()?;
+                    Some(Message::SyncDone {
+                        written: self.written,
+                        deleted: self.deleted,
+                    })
+                }
+                Message::Cancel { .. } => None,
+                other => Some(Message::Error {
+                    job_id: None,
+                    message: format!("unexpected message: {other:?}"),
+                }),
+            })
+        })();
+        match r {
+            Ok(reply) => reply,
+            Err(e) => Some(Message::Error {
+                job_id: None,
+                message: format!("sync: {e:#}"),
+            }),
+        }
+    }
+}
+
+impl Drop for SyncState {
+    fn drop(&mut self) {
+        for ws in self.open.values() {
+            let _ = ws.commit();
+        }
+    }
+}
+
+/// Turn this connection into a raw tunnel to `localhost:port`.
+async fn forward<S>(mut stream: S, port: u16) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let target = match TcpStream::connect(("127.0.0.1", port)).await {
+        Ok(t) => Ok(t),
+        Err(_) => TcpStream::connect(("::1", port)).await,
+    };
+    match target {
+        Ok(mut t) => {
+            let _ = t.set_nodelay(true);
+            write_message(&mut stream, &Message::ForwardReady).await?;
+            let _ = tokio::io::copy_bidirectional(&mut stream, &mut t).await;
+            Ok(())
+        }
+        Err(e) => {
+            let message = format!("nothing is listening on port {port} on this Mac yet ({e})");
+            write_message(
+                &mut stream,
+                &Message::Error {
+                    job_id: None,
+                    message,
+                },
+            )
+            .await?;
+            Ok(())
+        }
+    }
 }
 
 /// Stop the job and everything it started (test runners spawn workers):

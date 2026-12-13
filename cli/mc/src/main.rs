@@ -1,4 +1,6 @@
 use anyhow::{anyhow, bail, Context, Result};
+mod dev;
+
 use clap::{Parser, Subcommand};
 use mc_protocol::{Message, RunRequest, Stream};
 use mc_security::{Identity, Peer, TrustStore};
@@ -50,6 +52,9 @@ enum Command {
         #[arg(trailing_var_arg = true, required = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
+    /// Sync this project to another Mac, run a dev server or other long job
+    /// there, keep syncing your edits, and forward its ports to this Mac.
+    Dev(dev::DevArgs),
 }
 
 #[tokio::main]
@@ -69,6 +74,7 @@ async fn real_main() -> Result<i32> {
     match cli.command {
         Command::Machines { wait } => machines(&home, wait).await,
         Command::Pair { machine, code } => pair(&home, &machine, code).await,
+        Command::Dev(args) => dev::dev(&home, args).await,
         Command::Run {
             on,
             cwd,
@@ -211,13 +217,16 @@ async fn pair(home: &std::path::Path, target: &str, code: Option<String>) -> Res
     }
 }
 
-async fn run(
-    home: &std::path::Path,
-    on: Option<String>,
-    cwd: Option<String>,
-    env: Vec<String>,
-    command: Vec<String>,
-) -> Result<i32> {
+/// A connection to a paired worker whose identity has been checked.
+pub(crate) struct Worker {
+    pub session: Session,
+    pub target: String,
+    pub id: Identity,
+    pub me: mc_protocol::MachineInfo,
+}
+
+/// Connect to the chosen (or only) paired worker and pin its certificate.
+pub(crate) async fn open_paired(home: &std::path::Path, on: Option<String>) -> Result<Worker> {
     let (id, mut trust, me) = load(home)?;
     let target = match on {
         Some(t) => t,
@@ -247,6 +256,23 @@ async fn run(
         );
         let _ = trust.save(home);
     }
+    Ok(Worker {
+        session: s,
+        target,
+        id,
+        me,
+    })
+}
+
+async fn run(
+    home: &std::path::Path,
+    on: Option<String>,
+    cwd: Option<String>,
+    env: Vec<String>,
+    command: Vec<String>,
+) -> Result<i32> {
+    let w = open_paired(home, on).await?;
+    let (s, target) = (w.session, w.target);
 
     let env = env
         .into_iter()
@@ -263,6 +289,7 @@ async fn run(
         &mut wr,
         &Message::Run(RunRequest {
             job_id,
+            workspace: None,
             program: program.clone(),
             args: args.to_vec(),
             cwd,
