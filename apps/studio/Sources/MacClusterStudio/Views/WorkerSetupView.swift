@@ -64,7 +64,7 @@ struct WorkerSetupView: View {
                     Button("Restart") { Task { await WorkerAgent.restart(); await model.refreshStatus() } }
                     Button("Turn Off", role: .destructive) {
                         Task {
-                            try? await WorkerAgent.uninstall()
+                            await WorkerAgent.uninstall()
                             await model.refreshStatus()
                         }
                     }

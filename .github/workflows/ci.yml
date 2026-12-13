@@ -56,3 +56,25 @@ jobs:
         with:
           name: MacCluster-Studio
           path: target/studio/MacCluster-Studio.zip
+      # Screenshots of the built app, so the UI can be checked without a Mac.
+      - if: matrix.bundle
+        continue-on-error: true
+        run: |
+          APP="target/studio/MacCluster Studio.app"
+          shot() { screencapture -x "target/studio/$1.png" && sips -Z 1600 "target/studio/$1.png" >/dev/null; }
+          defaults write com.maccluster.studio role -string controller
+          defaults write com.maccluster.studio onboarded -bool true
+          open "$APP"; sleep 20; shot overview
+          osascript -e 'tell application id "com.maccluster.studio" to quit' || pkill MacClusterStudio || true
+          sleep 3
+          defaults delete com.maccluster.studio role || true
+          defaults write com.maccluster.studio onboarded -bool false
+          open "$APP"; sleep 10; shot onboarding
+          pkill MacClusterStudio || true
+          for f in overview onboarding; do echo "=== $f.png"; base64 -i "target/studio/$f.png" | tr -d '\n'; echo; echo "=== end"; done
+      - if: matrix.bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: studio-screenshots
+          path: target/studio/*.png
+          if-no-files-found: ignore

@@ -129,7 +129,7 @@ public enum WorkerAgent {
             progress("Stopping any running copy")
             _ = try? MC.runSync("/bin/launchctl", ["bootout", "\(domain)/\(label)"], timeout: 10)
             _ = try? MC.runSync("/usr/bin/pkill", ["-x", "mc-agent"], timeout: 5)
-            Thread.sleep(forTimeInterval: 1)
+            usleep(1_000_000)
 
             // A binary outside the app gets a stable ad hoc signature so the
             // firewall remembers its decision across rebuilds (log 3.4/3.5).
@@ -154,13 +154,13 @@ public enum WorkerAgent {
             progress("Waiting for the pairing code")
             for _ in 0..<40 {
                 if pairingCode(in: tail(logURL, lines: 50)) != nil { break }
-                Thread.sleep(forTimeInterval: 0.25)
+                usleep(250_000)
             }
         }.value
     }
 
-    public static func uninstall() async throws {
-        try await Task.detached {
+    public static func uninstall() async {
+        await Task.detached {
             _ = try? MC.runSync("/bin/launchctl", ["bootout", "\(domain)/\(label)"], timeout: 10)
             try? FileManager.default.removeItem(at: plistURL)
         }.value
