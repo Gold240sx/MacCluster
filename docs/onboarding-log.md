@@ -449,3 +449,25 @@ Michael asked. Checked each case and hardened them:
   5 s. Tested: a stopped process with a dead owner went from T to S.
 ➡️ The app can be quit at any time. The worst case, a hard kill of the
 mover, shows up on the next launch with a single button to fix it.
+
+## 2026-12-13: Signed universal Studio.app on the iMac (Intel, macOS 15.6)
+
+- Rust targets aarch64-apple-darwin and x86_64-apple-darwin were already
+  installed; `~/.cargo/bin` is not on the PATH of a non-login shell, so
+  export it first (build.sh also sources `~/.cargo/env` if present).
+- Only signing identity on this Mac: "Apple Development: Michael Martell
+  (BASSPED38N)", team 3M7PED79H5. No "Developer ID Application" yet.
+- Added `--sign <identity>` (or `MC_SIGN_IDENTITY`) to `apps/studio/build.sh`:
+  signs mc, mc-agent, then the app with hardened runtime and a secure
+  timestamp. Default stays ad hoc.
+- `build.sh --sign C0C689DF6D10F817A21750AB00228DC79BAA130C` built all three
+  binaries as x86_64 + arm64. `codesign --verify --deep --strict` passes,
+  each binary shows flags=runtime, a timestamp and team 3M7PED79H5.
+- `spctl -a -t exec` rejects it, as expected for an Apple Development
+  certificate: Gatekeeper accepts only Developer ID (plus notarization) on
+  other Macs. It runs on Macs where the user approves it.
+- Launch test with hardened runtime: the app started and spawned its
+  private `mc ui`. Killing the app with SIGTERM left that `mc ui` running
+  (applicationWillTerminate doesn't run on a signal), so quitting normally
+  is what cleans it up.
+- Copied to `~/Desktop/MacCluster Studio.app` with ditto.
