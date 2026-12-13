@@ -448,8 +448,10 @@ struct PauseRequestCard: View {
                             .font(.caption).foregroundStyle(.secondary).lineLimit(compact ? 2 : 3)
                     }
                     Spacer()
-                    TimelineView(.periodic(from: .now, by: 1)) { _ in
-                        Text("\(r.secondsLeft)s").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    if r.secondsLeft <= 120 {
+                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            Text("\(r.secondsLeft)s").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 if !compact {
