@@ -38,8 +38,8 @@ normal network, just slower.
 On each Mac:
 
 ```sh
-git clone https://github.com/Gold240sx/maccluster.git
-cd maccluster
+git clone -b foundation https://github.com/Gold240sx/maccluster.git
+cd maccluster    # already cloned? run: git checkout foundation && git pull
 cargo build --release
 ```
 
