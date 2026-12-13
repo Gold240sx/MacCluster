@@ -221,6 +221,23 @@ pub async fn ui(home: &Path, args: UiArgs) -> Result<i32> {
                             _ => "not allowed".to_string(),
                         };
                         ("application/json", serde_json::json!({ "message": msg }).to_string())
+                    } else if method == "POST" && path.starts_with("/api/kill") {
+                        let pid = path.split("pid=").nth(1).and_then(|p| p.split('&').next()).and_then(|p| p.parse::<u32>().ok());
+                        let force = path.contains("force=1");
+                        let msg = match (authed, pid) {
+                            (true, Some(pid)) => match tokio::task::spawn_blocking(move || crate::procs::kill_unit(pid, force)).await {
+                                Ok(Ok(m)) => {
+                                    if m.starts_with("Ended") || m.starts_with("Force") {
+                                        state.lock().unwrap().units.retain(|u| u.pid != pid);
+                                    }
+                                    m
+                                }
+                                Ok(Err(e)) => format!("Couldn't end it: {e:#}"),
+                                Err(e) => format!("Couldn't end it: {e}"),
+                            },
+                            _ => "not allowed".to_string(),
+                        };
+                        ("application/json", serde_json::json!({ "message": msg }).to_string())
                     } else if method == "POST" && path.starts_with("/api/stop") {
                         let pid = path.split("pid=").nth(1).and_then(|p| p.split('&').next()).and_then(|p| p.parse::<u32>().ok());
                         let msg = match (authed, pid) {

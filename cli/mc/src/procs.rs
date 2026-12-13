@@ -57,6 +57,16 @@ pub struct Unit {
     pub processes: u32,
     /// Why it's in this group / what to do about it.
     pub hint: String,
+    /// Every process in this row (the row's pid first).
+    pub pids: Vec<u32>,
+    /// A GUI app (.app bundle).
+    pub is_app: bool,
+    /// Copies of the same app running at once (apps only; 1 otherwise).
+    pub instances: u32,
+    /// Same value on every row that is a duplicate of the same thing
+    /// (e.g. four copies of one MCP server); None when there's only one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 fn out(cmd: &str, args: &[&str]) -> String {
@@ -360,7 +370,7 @@ pub fn units() -> Vec<Unit> {
             }
         }
     };
-    let mut groups: HashMap<u32, (Kind, u64, u32, String)> = HashMap::new();
+    let mut groups: HashMap<u32, (Kind, u64, u32, String, Vec<u32>)> = HashMap::new();
     for p in &procs {
         if under_mc(p) {
             continue;
@@ -392,9 +402,10 @@ pub fn units() -> Vec<Unit> {
                 _ => (p.pid, Kind::Local, String::new()),
             },
         };
-        let e = groups.entry(key).or_insert((kind, 0, 0, hint));
+        let e = groups.entry(key).or_insert((kind, 0, 0, hint, Vec::new()));
         e.1 += p.mem;
         e.2 += 1;
+        e.4.push(p.pid);
     }
 
     // Fold local helper processes of one app (e.g. "Cursor Helper") into one row.
@@ -404,7 +415,13 @@ pub fn units() -> Vec<Unit> {
     // row and the row's pid stays the same between samples.
     let mut groups: Vec<_> = groups.into_iter().collect();
     groups.sort_by_key(|(pid, _)| *pid);
-    for (pid, (kind, mem, n, hint)) in groups {
+    for (pid, (kind, mem, n, hint, mut pids)) in groups {
+        pids.sort_by_key(|p| (*p != pid, *p));
+        // An app's own executable (helpers live in nested .app bundles).
+        let main_exe = |a: &str| {
+            let first = a.split(" -").next().unwrap_or(a);
+            first.matches(".app/").count() == 1 && first.contains(".app/Contents/MacOS/")
+        };
         let args = by_pid.get(&pid).map(|p| p.args.clone()).unwrap_or_default();
         let name = short_name(&args)
             .replace(" Helper", "")
@@ -418,6 +435,10 @@ pub fn units() -> Vec<Unit> {
             if let Some(&i) = app_rows.get(&name) {
                 units[i].memory += mem;
                 units[i].processes += n;
+                units[i].pids.extend(&pids);
+                if main_exe(&args) {
+                    units[i].instances += 1;
+                }
                 continue;
             }
             app_rows.insert(name.clone(), units.len());
@@ -457,6 +478,7 @@ pub fn units() -> Vec<Unit> {
                 hint,
             ),
         };
+        let app = is_app(&args);
         units.push(Unit {
             pid,
             name,
@@ -465,7 +487,23 @@ pub fn units() -> Vec<Unit> {
             memory: mem,
             processes: n,
             hint,
+            pids,
+            is_app: app,
+            instances: if app && main_exe(&args) { 1 } else { 0 },
+            group: None,
         });
+    }
+    // Mark duplicates: rows with the same name, or an app open more than once.
+    let mut counts: HashMap<String, u32> = HashMap::new();
+    for u in &units {
+        *counts.entry(u.name.to_lowercase()).or_default() += 1;
+    }
+    for u in &mut units {
+        u.instances = u.instances.max(1);
+        let key = u.name.to_lowercase();
+        if counts[&key] > 1 || u.instances > 1 {
+            u.group = Some(key);
+        }
     }
     units.retain(|u| u.memory >= 1 << 20);
     units.sort_by_key(|u| std::cmp::Reverse(u.memory));
@@ -634,6 +672,30 @@ pub fn execute_move(plan: &MovePlan) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kill_unit_ends_trees_and_forces_when_asked() {
+        let mut c = Command::new("sh")
+            .args(["-c", "sleep 30 & sleep 30"])
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let m = kill_unit(c.id(), false).unwrap();
+        assert!(m.starts_with("Ended"), "{m}");
+        let _ = c.wait();
+
+        let mut c = Command::new("perl")
+            .args(["-e", "$SIG{TERM}='IGNORE'; sleep 30"])
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let m = kill_unit(c.id(), false).unwrap();
+        assert!(m.contains("still running"), "{m}");
+        let m = kill_unit(c.id(), true).unwrap();
+        assert!(m.starts_with("Force") || m.starts_with("Ended"), "{m}");
+        let _ = c.wait();
+        assert!(kill_unit(1, true).is_err());
+    }
 
     #[test]
     fn runtimes_get_readable_names() {
@@ -877,4 +939,63 @@ pub fn stop_daemon(pid: u32) -> Result<String> {
         bail!("couldn't stop pid {pid}");
     }
     Ok(name.to_string())
+}
+
+/// End a row from the process list: the process and everything it started.
+/// SIGTERM first; with `force`, SIGKILL whatever is still running after ~5 s.
+pub fn kill_unit(pid: u32, force: bool) -> Result<String> {
+    let args = args_of(pid);
+    if args.is_empty() {
+        bail!("that process has already exited");
+    }
+    let name = short_name(&args);
+    if protected(pid, &args) || matches!(name.as_str(), "mc" | "mc-agent") {
+        bail!("{name} is part of macOS or MacCluster and can't be ended from here");
+    }
+    let uid = out("ps", &["-o", "uid=", "-p", &pid.to_string()]);
+    // SAFETY: getuid has no preconditions.
+    if uid.trim() == "0" && unsafe { libc::getuid() } != 0 {
+        bail!("{name} runs as root (a system process) and can't be ended from here");
+    }
+    let tree = descendants(pid);
+    // Children first, so parents don't respawn them.
+    for p in tree.iter().rev() {
+        // SAFETY: plain syscall.
+        unsafe { libc::kill(*p as libc::pid_t, libc::SIGTERM) };
+    }
+    let alive = |pids: &[u32]| -> Vec<u32> {
+        pids.iter()
+            .copied()
+            // SAFETY: signal 0 only checks the process exists.
+            .filter(|p| unsafe { libc::kill(*p as libc::pid_t, 0) } == 0)
+            .filter(|p| {
+                !out("ps", &["-o", "stat=", "-p", &p.to_string()])
+                    .trim()
+                    .starts_with('Z')
+            })
+            .collect()
+    };
+    for _ in 0..25 {
+        if alive(&tree).is_empty() {
+            return Ok(format!(
+                "Ended {name} ({} process{})",
+                tree.len(),
+                if tree.len() == 1 { "" } else { "es" }
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let left = alive(&tree);
+    if !force {
+        return Ok(format!(
+            "{name} is still running ({} process{} didn't stop). Use Force quit to end it.",
+            left.len(),
+            if left.len() == 1 { "" } else { "es" }
+        ));
+    }
+    for p in &left {
+        // SAFETY: plain syscall.
+        unsafe { libc::kill(*p as libc::pid_t, libc::SIGKILL) };
+    }
+    Ok(format!("Force quit {name}"))
 }
