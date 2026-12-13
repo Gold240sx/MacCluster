@@ -211,6 +211,18 @@ public struct Hosting: Codable, Equatable, Sendable {
     }
 }
 
+/// A move whose background mover died before finishing.
+public struct InterruptedMove: Codable, Equatable, Identifiable, Sendable {
+    public var mover: UInt32
+    public var tool: String
+    public var args: [String]
+    public var cwd: String
+    public var ports: [UInt16]
+    public var at: UInt64
+    public var id: UInt32 { mover }
+    public var command: String { ([tool] + args).joined(separator: " ") }
+}
+
 public struct Snapshot: Codable, Equatable, Sendable {
     public var localName: String = ""
     public var local: MemoryStats = .init()
@@ -222,6 +234,7 @@ public struct Snapshot: Codable, Equatable, Sendable {
     public var moveProgress: MoveProgress?
     public var worker: WorkerView?
     public var hosting: Hosting?
+    public var interruptedMoves: [InterruptedMove] = []
     public var error: String?
 
     public init() {}
@@ -238,6 +251,7 @@ public struct Snapshot: Codable, Equatable, Sendable {
         moveProgress = try c.decodeIfPresent(MoveProgress.self, forKey: .moveProgress)
         worker = try c.decodeIfPresent(WorkerView.self, forKey: .worker)
         hosting = try c.decodeIfPresent(Hosting.self, forKey: .hosting)
+        interruptedMoves = try c.decodeIfPresent([InterruptedMove].self, forKey: .interruptedMoves) ?? []
         error = try c.decodeIfPresent(String.self, forKey: .error)
     }
 

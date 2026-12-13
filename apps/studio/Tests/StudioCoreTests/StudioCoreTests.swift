@@ -105,6 +105,12 @@ final class StudioCoreTests: XCTestCase {
         XCTAssertEqual(w.hosting?.poolIn, 7_100_000_000)
     }
 
+    func testInterruptedMoves() throws {
+        let s = try Snapshot.decode(Data(#"{"interrupted_moves":[{"mover":4242,"tool":"pnpm","args":["dev"],"cwd":"/x/web","ports":[3000],"at":1}]}"#.utf8))
+        XCTAssertEqual(s.interruptedMoves.first?.command, "pnpm dev")
+        XCTAssertEqual(s.interruptedMoves.first?.ports, [3000])
+    }
+
     func testUnknownKind() throws {
         let s = try Snapshot.decode(Data(#"{"units":[{"pid":1,"name":"a","detail":"","kind":"new_kind","memory":1,"processes":1,"hint":""}]}"#.utf8))
         XCTAssertEqual(s.units.first?.kind, .unknown)

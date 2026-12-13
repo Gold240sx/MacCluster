@@ -359,3 +359,46 @@ struct MoveProgressBar: View {
         }
     }
 }
+
+/// Moves whose mover died hard: offer to run them here again or drop them.
+struct InterruptedMovesCard: View {
+    @EnvironmentObject var model: AppModel
+    var compact = false
+
+    var body: some View {
+        let moves = model.snapshot.interruptedMoves
+        if !moves.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Label(moves.count == 1 ? "A move was interrupted" : "\(moves.count) moves were interrupted",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(.headline, design: .rounded)).foregroundStyle(Color.mcSwap)
+                if !compact {
+                    Text("The move stopped before the job was running on the worker, so it may not be running anywhere.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(moves) { m in
+                    HStack(alignment: .center, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(m.command).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
+                            if !compact {
+                                Text(m.cwd + (m.ports.isEmpty ? "" : " · port \(m.ports.map(String.init).joined(separator: ", "))"))
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            }
+                        }
+                        Spacer()
+                        Button("Restart Here") { Task { await model.restartHere(m) } }
+                            .buttonStyle(.borderedProminent).tint(Color.mcSwap)
+                            .controlSize(compact ? .small : .regular)
+                            .disabled(model.busy.contains(m.mover))
+                        Button("Dismiss") { Task { await model.dismissMove(m) } }
+                            .controlSize(compact ? .small : .regular)
+                            .disabled(model.busy.contains(m.mover))
+                    }
+                }
+            }
+            .padding(compact ? 10 : 16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .glassCard(highlight: .mcSwap)
+        }
+    }
+}

@@ -123,6 +123,11 @@ final class AppModel: ObservableObject {
             return
         }
         missingBinaries = MC.binary("mc") == nil
+        // Our private `mc ui` goes with us. Moved jobs live in their own
+        // detached movers, so quitting never touches them.
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { [server] _ in
+            server.stop()
+        }
         start()
     }
 
@@ -255,6 +260,14 @@ final class AppModel: ObservableObject {
 
     func resume(_ p: PausedProcess) async {
         await act(p.pid) { try await self.server.resume(pid: p.pid) }
+    }
+
+    func restartHere(_ m: InterruptedMove) async {
+        await act(m.mover) { try await self.server.restartHere(mover: m.mover) }
+    }
+
+    func dismissMove(_ m: InterruptedMove) async {
+        await act(m.mover) { try await self.server.dismissMove(mover: m.mover) }
     }
 
     func kill(_ unit: ProcessUnit, force: Bool) async {

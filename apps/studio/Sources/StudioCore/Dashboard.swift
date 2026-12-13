@@ -91,8 +91,8 @@ public final class DashboardServer: @unchecked Sendable {
     }
 
     /// POST /api/<action>?pid=N and return the message the dashboard sends back.
-    public func action(_ name: String, pid: UInt32, extra: String = "") async throws -> String {
-        var req = URLRequest(url: url("/api/\(name)?pid=\(pid)\(extra)"))
+    public func action(_ name: String, pid: UInt32, extra: String = "", key: String = "pid") async throws -> String {
+        var req = URLRequest(url: url("/api/\(name)?\(key)=\(pid)\(extra)"))
         req.httpMethod = "POST"
         req.setValue(token, forHTTPHeaderField: "X-MC-Token")
         req.timeoutInterval = 120
@@ -109,6 +109,8 @@ public final class DashboardServer: @unchecked Sendable {
     public func move(pid: UInt32) async throws -> String { try await action("move", pid: pid) }
     public func resume(pid: UInt32) async throws -> String { try await action("resume", pid: pid) }
     public func stopDaemon(pid: UInt32) async throws -> String { try await action("stop", pid: pid) }
+    public func restartHere(mover: UInt32) async throws -> String { try await action("restart_here", pid: mover, key: "mover") }
+    public func dismissMove(mover: UInt32) async throws -> String { try await action("dismiss_move", pid: mover, key: "mover") }
     public func kill(pid: UInt32, force: Bool) async throws -> String {
         try await action("kill", pid: pid, extra: force ? "&force=1" : "")
     }
