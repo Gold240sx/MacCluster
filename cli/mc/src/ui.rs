@@ -108,6 +108,8 @@ fn move_progress(tail: &[String]) -> Option<MoveProgress> {
 #[derive(Serialize, Clone)]
 struct WorkerView {
     name: String,
+    /// The worker's CPU, memory, macOS and Xcode, as it reported them.
+    info: mc_protocol::MachineInfo,
     address: String,
     link: String,
     memory: MemoryStats,
@@ -168,10 +170,14 @@ pub async fn ui(home: &Path, args: UiArgs) -> Result<i32> {
         }
     });
     // Actions need this token, so other web pages can't trigger them.
-    let token = mc_security::fingerprint(
-        format!("{:?}{}", std::time::SystemTime::now(), std::process::id()).as_bytes(),
-    )[..32]
-        .to_string();
+    // An app embedding the dashboard (Studio) passes its own token.
+    let token = match std::env::var("MC_UI_TOKEN") {
+        Ok(t) if t.len() >= 16 => t,
+        _ => mc_security::fingerprint(
+            format!("{:?}{}", std::time::SystemTime::now(), std::process::id()).as_bytes(),
+        )[..32]
+            .to_string(),
+    };
     let page = PAGE.replace("{{TOKEN}}", &token);
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", args.port)).await?;
@@ -321,6 +327,7 @@ async fn poll(home: PathBuf, on: Option<String>, me: String, state: Arc<Mutex<Sn
                     };
                     worker = Some(WorkerView {
                         name: s.server.name.clone(),
+                        info: s.server.clone(),
                         address: s.addr.to_string(),
                         link: link.into(),
                         memory,

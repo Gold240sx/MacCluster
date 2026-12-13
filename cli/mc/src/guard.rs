@@ -348,7 +348,7 @@ fn notify(title: &str, body: &str) {
     }
 }
 
-fn plist_path() -> Result<std::path::PathBuf> {
+pub(crate) fn plist_path() -> Result<std::path::PathBuf> {
     Ok(std::path::PathBuf::from(std::env::var("HOME")?)
         .join("Library/LaunchAgents")
         .join(format!("{LABEL}.plist")))

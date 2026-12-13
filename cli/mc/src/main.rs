@@ -34,6 +34,15 @@ enum Command {
         /// Seconds to listen for agents.
         #[arg(long, default_value_t = 2)]
         wait: u64,
+        /// Print JSON for apps (MacCluster Studio).
+        #[arg(long)]
+        json: bool,
+    },
+    /// Paired workers and what's installed on this Mac.
+    Status {
+        /// Print JSON for apps (MacCluster Studio).
+        #[arg(long)]
+        json: bool,
     },
     /// Pair with an agent using the code it displays.
     Pair {
@@ -109,7 +118,8 @@ async fn real_main() -> Result<i32> {
     let cli = Cli::parse();
     let home = cli.home.unwrap_or_else(mc_security::default_home);
     match cli.command {
-        Command::Machines { wait } => machines(&home, wait).await,
+        Command::Machines { wait, json } => machines(&home, wait, json).await,
+        Command::Status { json } => status(&home, json),
         Command::Pair { machine, code } => pair(&home, &machine, code).await,
         Command::Dev(args) => dev::dev(&home, args).await,
         Command::Ui(args) => ui::ui(&home, args).await,
@@ -156,11 +166,28 @@ async fn real_main() -> Result<i32> {
     }
 }
 
-async fn machines(home: &std::path::Path, wait: u64) -> Result<i32> {
+async fn machines(home: &std::path::Path, wait: u64, json: bool) -> Result<i32> {
     let trust = TrustStore::load(home)?;
     let found =
         tokio::task::spawn_blocking(move || mc_discovery::browse(Duration::from_secs(wait), None))
             .await??;
+    if json {
+        let v: Vec<_> = found
+            .iter()
+            .map(|f| {
+                serde_json::json!({
+                    "name": f.name,
+                    "fingerprint": f.fingerprint,
+                    "arch": f.arch,
+                    "memory_bytes": f.memory_bytes,
+                    "addrs": f.addrs.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+                    "paired": f.fingerprint.as_deref().and_then(|fp| trust.worker_by_fp(fp)).is_some(),
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&v)?);
+        return Ok(0);
+    }
     if found.is_empty() {
         println!("No MacCluster agents found. Is `mc-agent` running on the other Mac, on the same network?");
         return Ok(0);
@@ -184,6 +211,53 @@ async fn machines(home: &std::path::Path, wait: u64) -> Result<i32> {
             f.addrs.first().map(|a| a.to_string()).unwrap_or_default()
         );
     }
+    Ok(0)
+}
+
+/// Paired workers and what's installed on this Mac.
+fn status(home: &std::path::Path, json: bool) -> Result<i32> {
+    let trust = TrustStore::load(home)?;
+    let la = |label: &str| {
+        std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .map(|h| {
+                h.join(format!("Library/LaunchAgents/{label}.plist"))
+                    .exists()
+            })
+            .unwrap_or(false)
+    };
+    let guard = guard::plist_path().map(|p| p.exists()).unwrap_or(false);
+    let shims = auto::shims_installed();
+    let agent = la("com.maccluster.agent");
+    if json {
+        let v = serde_json::json!({
+            "workers": trust.workers.iter().map(|w| serde_json::json!({
+                "name": w.name,
+                "fingerprint": w.fingerprint,
+                "address": w.address,
+            })).collect::<Vec<_>>(),
+            "guard_installed": guard,
+            "shims_installed": shims,
+            "agent_service_installed": agent,
+        });
+        println!("{}", serde_json::to_string_pretty(&v)?);
+        return Ok(0);
+    }
+    if trust.workers.is_empty() {
+        println!("No paired workers. Run `mc machines`, then `mc pair <name>`.");
+    }
+    for w in &trust.workers {
+        println!(
+            "worker {}  {}  {}",
+            w.name,
+            mc_security::short(&w.fingerprint),
+            w.address.as_deref().unwrap_or("-")
+        );
+    }
+    let yn = |b: bool| if b { "yes" } else { "no" };
+    println!("guard installed: {}", yn(guard));
+    println!("shims installed: {}", yn(shims));
+    println!("agent service on this Mac: {}", yn(agent));
     Ok(0)
 }
 

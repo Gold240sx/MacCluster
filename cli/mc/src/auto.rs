@@ -532,6 +532,16 @@ fn move_failed(tool: &str, args: &[String], why: &str) -> Result<i32> {
 }
 
 const MARK_BEGIN: &str = "# >>> maccluster shims >>>";
+
+/// Shims are in place and some shell startup file puts them on PATH.
+pub fn shims_installed() -> bool {
+    shim_dir().join("pnpm").exists()
+        && rc_files().iter().any(|rc| {
+            std::fs::read_to_string(rc)
+                .map(|t| t.contains(MARK_BEGIN))
+                .unwrap_or(false)
+        })
+}
 const MARK_END: &str = "# <<< maccluster shims <<<";
 
 fn rc_files() -> Vec<PathBuf> {
