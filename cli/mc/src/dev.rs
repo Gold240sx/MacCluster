@@ -13,6 +13,7 @@ use mc_sync::{chunks, entry_for, scan, Filter};
 use mc_transport::session::Session;
 use mc_transport::{read_message, write_message};
 use notify_debouncer_mini::{new_debouncer, notify::RecursiveMode};
+use std::collections::HashMap;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -110,9 +111,10 @@ pub async fn dev(home: &Path, args: DevArgs) -> Result<i32> {
     let cache = mc_security::default_home()
         .join("cache")
         .join(format!("{workspace}.json"));
+    let cache2 = cache.clone();
     let files = tokio::task::spawn_blocking(move || {
         let mut last = Instant::now();
-        mc_sync::scan_progress(&f2.lock().unwrap(), Some(&cache), &mut |n, b| {
+        mc_sync::scan_progress(&f2.lock().unwrap(), Some(&cache2), &mut |n, b| {
             if last.elapsed() >= Duration::from_secs(2) {
                 last = Instant::now();
                 eprintln!("mc: scanning... {n} files ({})", human(b));
@@ -122,6 +124,10 @@ pub async fn dev(home: &Path, args: DevArgs) -> Result<i32> {
     .await??;
     let sizes: std::collections::HashMap<String, u64> =
         files.iter().map(|f| (f.path.clone(), f.size)).collect();
+    let synced: HashMap<String, String> = files
+        .iter()
+        .map(|f| (f.path.clone(), f.hash.clone()))
+        .collect();
     let total_bytes: u64 = files.iter().map(|f| f.size).sum();
     let file_count = files.len();
     out.send(Message::SyncManifest {
@@ -188,26 +194,46 @@ pub async fn dev(home: &Path, args: DevArgs) -> Result<i32> {
     let _watcher = if args.no_watch {
         None
     } else {
-        Some(watch(filter.clone(), out.clone(), workspace.clone())?)
+        Some(watch(
+            filter.clone(),
+            out.clone(),
+            workspace.clone(),
+            cache.clone(),
+            synced,
+        )?)
     };
 
     // 3. Forward ports.
     for (local, remote) in ports {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", local))
+        // Something still serving the port here (often a dev server on
+        // IPv6 `::`) would quietly answer `localhost` instead of the worker.
+        if let Some(who) = local_listener(local).await {
+            bail!(
+                "port {local} is still served on this Mac{who}; stop it first or use --port {}:{remote}",
+                local + 1
+            );
+        }
+        let mut listeners = vec![tokio::net::TcpListener::bind(("127.0.0.1", local))
             .await
-            .with_context(|| format!("port {local} is already in use on this Mac; stop the local dev server or use --port {}:{remote}", local + 1))?;
+            .with_context(|| format!("port {local} is already in use on this Mac; stop the local dev server or use --port {}:{remote}", local + 1))?];
+        // Browsers try ::1 first for `localhost`.
+        if let Ok(l) = tokio::net::TcpListener::bind(("::1", local)).await {
+            listeners.push(l);
+        }
         eprintln!("mc: http://localhost:{local} -> {worker_name}:{remote}");
-        let (id, me, fp) = (id.clone_identity(), me.clone(), server_fp.clone());
-        tokio::spawn(async move {
-            while let Ok((sock, _)) = listener.accept().await {
-                let (id, me, fp) = (id.clone_identity(), me.clone(), fp.clone());
-                tokio::spawn(async move {
-                    if let Err(e) = tunnel(sock, &id, &me, addr, &fp, remote).await {
-                        eprintln!("mc: port {local}: {e:#}");
-                    }
-                });
-            }
-        });
+        for listener in listeners {
+            let (id, me, fp) = (id.clone_identity(), me.clone(), server_fp.clone());
+            tokio::spawn(async move {
+                while let Ok((sock, _)) = listener.accept().await {
+                    let (id, me, fp) = (id.clone_identity(), me.clone(), fp.clone());
+                    tokio::spawn(async move {
+                        if let Err(e) = tunnel(sock, &id, &me, addr, &fp, remote).await {
+                            eprintln!("mc: port {local}: {e:#}");
+                        }
+                    });
+                }
+            });
+        }
     }
 
     // 4. Run.
@@ -298,6 +324,8 @@ fn watch(
     filter: Arc<std::sync::Mutex<Filter>>,
     out: mpsc::Sender<Message>,
     workspace: String,
+    cache: PathBuf,
+    mut synced: HashMap<String, String>,
 ) -> Result<notify_debouncer_mini::Debouncer<notify_debouncer_mini::notify::RecommendedWatcher>> {
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<PathBuf>>();
     let mut debouncer = new_debouncer(
@@ -306,7 +334,10 @@ fn watch(
             Ok(notify_debouncer_mini::DebouncedEventBatch::Events(events)) => {
                 let _ = tx.send(events.into_iter().map(|e| e.path).collect());
             }
-            Ok(_) => eprintln!("mc: too many changes at once to track; restart mc dev to resync"),
+            // Too many events (e.g. a big build or branch switch): rescan.
+            Ok(_) => {
+                let _ = tx.send(Vec::new());
+            }
             Err(e) => eprintln!("mc: file watching error: {e}"),
         },
     )?;
@@ -314,6 +345,15 @@ fn watch(
     debouncer.watcher().watch(&root, RecursiveMode::Recursive)?;
     tokio::spawn(async move {
         while let Some(mut paths) = rx.recv().await {
+            if paths.is_empty() {
+                match resync(&filter, &out, &workspace, &cache, &mut synced).await {
+                    Ok((sent, deleted)) => eprintln!(
+                        "mc: lots changed at once; rescanned and synced {sent} changed, removed {deleted}"
+                    ),
+                    Err(e) => eprintln!("mc: resync failed: {e:#}"),
+                }
+                continue;
+            }
             paths.sort();
             paths.dedup();
             if paths.iter().any(|p| {
@@ -393,6 +433,45 @@ fn watch(
     Ok(debouncer)
 }
 
+/// Rescan the whole project and send what differs from the last scan.
+async fn resync(
+    filter: &Arc<std::sync::Mutex<Filter>>,
+    out: &mpsc::Sender<Message>,
+    workspace: &str,
+    cache: &Path,
+    synced: &mut HashMap<String, String>,
+) -> Result<(usize, usize)> {
+    let (f, c) = (filter.clone(), cache.to_path_buf());
+    let files = tokio::task::spawn_blocking(move || {
+        let f = f.lock().unwrap();
+        mc_sync::scan_cached(&f, Some(&c))
+    })
+    .await??;
+    let root = filter.lock().unwrap().root().to_path_buf();
+    let now: HashMap<String, String> = files.into_iter().map(|e| (e.path, e.hash)).collect();
+    let mut sent = 0;
+    for (rel, hash) in &now {
+        if synced.get(rel) != Some(hash) {
+            put_file(out, workspace, rel, &root.join(rel)).await?;
+            sent += 1;
+        }
+    }
+    let gone: Vec<String> = synced
+        .keys()
+        .filter(|k| !now.contains_key(*k))
+        .cloned()
+        .collect();
+    for rel in &gone {
+        out.send(Message::FileDelete {
+            workspace: workspace.into(),
+            path: rel.clone(),
+        })
+        .await?;
+    }
+    *synced = now;
+    Ok((sent, gone.len()))
+}
+
 /// Carry one local TCP connection to `remote_port` on the worker.
 async fn tunnel(
     mut sock: tokio::net::TcpStream,
@@ -463,6 +542,35 @@ fn human(b: u64) -> String {
         b if b >= 1 << 10 => format!("{:.0} KB", b as f64 / 1024.0),
         b => format!("{b} B"),
     }
+}
+
+/// If anything on this Mac answers on `port`, describe it (" by node, pid 123").
+async fn local_listener(port: u16) -> Option<String> {
+    let mut answered = false;
+    for host in ["127.0.0.1", "::1"] {
+        if let Ok(Ok(_)) = tokio::time::timeout(
+            Duration::from_millis(300),
+            tokio::net::TcpStream::connect((host, port)),
+        )
+        .await
+        {
+            answered = true;
+        }
+    }
+    if !answered {
+        return None;
+    }
+    let who = std::process::Command::new("lsof")
+        .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-Fpc"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .and_then(|out| {
+            let pid = out.lines().find_map(|l| l.strip_prefix('p'))?.to_string();
+            let cmd = out.lines().find_map(|l| l.strip_prefix('c')).unwrap_or("?");
+            Some(format!(" by {cmd} (pid {pid})"))
+        });
+    Some(who.unwrap_or_default())
 }
 
 /// Folders (two levels deep) holding the most bytes among `paths`.

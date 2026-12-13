@@ -22,7 +22,7 @@ impl Session {
     pub async fn open(id: &Identity, me: &MachineInfo, addrs: &[SocketAddr]) -> Result<Self> {
         let mut last = None;
         for &addr in addrs {
-            match tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(addr)).await {
+            match tokio::time::timeout(Duration::from_secs(3), connect_tcp(addr)).await {
                 Ok(Ok(tcp)) => {
                     let _ = tcp.set_nodelay(true);
                     let (mut stream, server_fp) = tls::connect(&tls::connector(id)?, tcp)
@@ -77,4 +77,71 @@ impl Session {
         }
         Err(err)
     }
+}
+
+/// Connect, pinning link-local (169.254.x) traffic to the interface that owns
+/// a link-local address (the Thunderbolt Bridge). macOS also adds a
+/// 169.254/16 route on Wi-Fi, and without pinning it may send our traffic
+/// there, which is many times slower.
+pub async fn connect_tcp(addr: SocketAddr) -> std::io::Result<TcpStream> {
+    #[cfg(target_os = "macos")]
+    if let std::net::IpAddr::V4(v4) = addr.ip() {
+        if v4.is_link_local() {
+            if let Some(index) = link_local_interface() {
+                let sock = tokio::net::TcpSocket::new_v4()?;
+                use std::os::fd::AsRawFd;
+                let idx = index as libc::c_int;
+                // SAFETY: plain setsockopt on a socket we own.
+                let rc = unsafe {
+                    libc::setsockopt(
+                        sock.as_raw_fd(),
+                        libc::IPPROTO_IP,
+                        libc::IP_BOUND_IF,
+                        &idx as *const _ as *const libc::c_void,
+                        std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                    )
+                };
+                if rc == 0 {
+                    if let Ok(s) = sock.connect(addr).await {
+                        return Ok(s);
+                    }
+                }
+            }
+        }
+    }
+    TcpStream::connect(addr).await
+}
+
+/// Index of the interface holding a 169.254.x.x address, preferring a bridge.
+#[cfg(target_os = "macos")]
+pub fn link_local_interface() -> Option<u32> {
+    let mut found: Vec<(String, u32)> = Vec::new();
+    // SAFETY: standard getifaddrs walk; freed below.
+    unsafe {
+        let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
+        if libc::getifaddrs(&mut ifap) != 0 {
+            return None;
+        }
+        let mut cur = ifap;
+        while !cur.is_null() {
+            let ifa = &*cur;
+            if !ifa.ifa_addr.is_null() && (*ifa.ifa_addr).sa_family as i32 == libc::AF_INET {
+                let sin = &*(ifa.ifa_addr as *const libc::sockaddr_in);
+                let ip = std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                if ip.is_link_local() {
+                    let name = std::ffi::CStr::from_ptr(ifa.ifa_name)
+                        .to_string_lossy()
+                        .into_owned();
+                    let index = libc::if_nametoindex(ifa.ifa_name);
+                    if index != 0 {
+                        found.push((name, index));
+                    }
+                }
+            }
+            cur = ifa.ifa_next;
+        }
+        libc::freeifaddrs(ifap);
+    }
+    found.sort_by_key(|(name, _)| !name.starts_with("bridge"));
+    found.first().map(|f| f.1)
 }

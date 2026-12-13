@@ -15,7 +15,10 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub const TOOLS: &[&str] = &["pnpm", "npm", "yarn", "bun"];
+pub const TOOLS: &[&str] = &["pnpm", "npm", "yarn", "bun", "xcodebuild", "swift"];
+
+/// Package managers: the worker installs dependencies before running.
+const PACKAGE_MANAGERS: &[&str] = &["pnpm", "npm", "yarn", "bun"];
 
 #[derive(Debug, PartialEq)]
 pub enum Route {
@@ -36,6 +39,16 @@ pub fn classify(tool: &str, args: &[String], cwd: &Path) -> Route {
         ("npm", _) => return Route::Local,
         ("bun", ["test", rest @ ..]) => ("test", rest),
         ("bun", _) => return Route::Local,
+        // Test runs only: builds and archives produce an app this Mac needs.
+        ("xcodebuild", _)
+            if a.iter()
+                .any(|x| matches!(*x, "test" | "test-without-building" | "build-for-testing")) =>
+        {
+            return Route::Job
+        }
+        ("xcodebuild", _) => return Route::Local,
+        ("swift", ["test", ..]) => return Route::Job,
+        ("swift", _) => return Route::Local,
         ("pnpm" | "yarn", ["exec" | "dlx", bin, rest @ ..]) => return classify_bin(bin, rest, cwd),
         ("pnpm" | "yarn", [s, rest @ ..]) if !s.starts_with('-') && !is_pm_command(s) => (s, rest),
         _ => return Route::Local,
@@ -287,28 +300,42 @@ pub async fn auto(home: &Path, tool: String, args: Vec<String>) -> Result<i32> {
             return exec_local(&tool, &args);
         }
     };
-    let install = match tool.as_str() {
-        "pnpm" => "pnpm install --prefer-offline",
-        "npm" => "npm install --prefer-offline --no-audit --no-fund",
-        "yarn" => "yarn install",
-        _ => "bun install",
+    let mut env = vec!["MC_LOCAL=1".to_string(), "FORCE_COLOR=1".into()];
+    let (command, shown) = if PACKAGE_MANAGERS.contains(&tool.as_str()) {
+        let install = match tool.as_str() {
+            "pnpm" => "pnpm install --prefer-offline",
+            "npm" => "npm install --prefer-offline --no-audit --no-fund",
+            "yarn" => "yarn install",
+            _ => "bun install",
+        };
+        // Install quietly (fast when nothing changed), then hand over to the tool.
+        let script = format!(
+            "echo \"mc: checking dependencies on $(hostname -s)...\" >&2; \
+             {install} >\"${{TMPDIR:-/tmp}}/mc-install.log\" 2>&1 || {{ cat \"${{TMPDIR:-/tmp}}/mc-install.log\" >&2; exit 1; }}; \
+             echo \"mc: dependencies ready, starting {tool}\" >&2; \
+             exec {tool} \"$@\""
+        );
+        let mut command = vec!["sh".to_string(), "-c".into(), script, "mc".into()];
+        command.extend(args.clone());
+        (command, 4)
+    } else {
+        // Xcode and SwiftPM: pass test settings through (xcodebuild only
+        // hands TEST_RUNNER_* variables to the tests).
+        env.extend(std::env::vars().filter_map(|(k, v)| {
+            (k.starts_with("TEST_RUNNER_") || k.starts_with("SIMCTL_CHILD_"))
+                .then(|| format!("{k}={v}"))
+        }));
+        let mut command = vec![tool.clone()];
+        command.extend(args.clone());
+        (command, 1)
     };
-    // Install quietly (fast when nothing changed), then hand over to the tool.
-    let script = format!(
-        "echo \"mc: checking dependencies on $(hostname -s)...\" >&2; \
-         {install} >\"${{TMPDIR:-/tmp}}/mc-install.log\" 2>&1 || {{ cat \"${{TMPDIR:-/tmp}}/mc-install.log\" >&2; exit 1; }}; \
-         echo \"mc: dependencies ready, starting {tool}\" >&2; \
-         exec {tool} \"$@\""
-    );
-    let mut command = vec!["sh".to_string(), "-c".into(), script, "mc".into()];
-    command.extend(args.clone());
     let (ports, no_watch) = match &route {
         Route::Dev(p) => (p.iter().map(u16::to_string).collect(), false),
         _ => (vec![], true),
     };
     eprintln!(
         "mc: running `{tool} {}` on {worker}{} (MC_LOCAL=1 to run here)",
-        command[4..].join(" "),
+        command[shown..].join(" "),
         if ports.is_empty() {
             String::new()
         } else {
@@ -322,7 +349,7 @@ pub async fn auto(home: &Path, tool: String, args: Vec<String>) -> Result<i32> {
             ports,
             root: None,
             no_watch,
-            env: vec!["MC_LOCAL=1".into(), "FORCE_COLOR=1".into()],
+            env,
             command,
         },
     )
@@ -451,6 +478,17 @@ mod tests {
         assert_eq!(r("pnpm", &["add", "zod"]), Route::Local);
         assert_eq!(r("pnpm", &["seed"]), Route::Local);
         assert_eq!(r("npm", &["install"]), Route::Local);
+        assert_eq!(
+            r(
+                "xcodebuild",
+                &["test", "-scheme", "Zude", "-destination", "platform=macOS"]
+            ),
+            Route::Job
+        );
+        assert_eq!(r("xcodebuild", &["-scheme", "Zude", "build"]), Route::Local);
+        assert_eq!(r("xcodebuild", &["-showsdks"]), Route::Local);
+        assert_eq!(r("swift", &["test"]), Route::Job);
+        assert_eq!(r("swift", &["build"]), Route::Local);
         assert_eq!(r("pnpm", &["--version"]), Route::Local);
         assert_eq!(r("bun", &["index.ts"]), Route::Local);
     }

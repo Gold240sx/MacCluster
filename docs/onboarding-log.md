@@ -181,3 +181,46 @@ Fixes:
   as are `.git`, `node_modules`, `.next`, `.turbo` and build folders.
 ➡️ The app should show sync progress and offer to add big folders to
 `.mcignore` during the first move of a project.
+
+## 12. localhost:3000 still answered by the MacBook
+
+Observed (iMac monitor): the iMac's `next dev` got zero requests while
+Michael used localhost:3000, and the MacBook still ran Business Dash.
+Cause: `mc dev` listened only on 127.0.0.1. A local dev server on IPv6 `::`
+could keep running, and browsers try `::1` first for `localhost`, so they
+reached the local copy.
+Fix: `mc dev` refuses to start if anything on this Mac still answers on the
+port, and names it ("served by node (pid 123)"). It forwards on both
+127.0.0.1 and ::1.
+➡️ The app must check the port is really free before saying a move worked.
+
+## 13. Slow sync (~50 MB/s) and Wi-Fi
+
+macOS adds a 169.254/16 route on Wi-Fi as well as on the Thunderbolt Bridge,
+so link-local traffic can go out over Wi-Fi. Connections to a 169.254.x
+address are now pinned (IP_BOUND_IF) to the interface that owns a
+link-local address, preferring `bridge*`. The base64 + JSON framing also
+caps throughput; a binary file stream is future work.
+Check: `route get 169.254.132.52` should say `interface: bridge0`.
+
+## 14. "Too many changes at once" during builds
+
+A big build or branch switch overflows the file watcher. It used to print
+"restart to resync". It now rescans and sends only what changed.
+(The `custom-demo#build` failure came from the project's own turbo build,
+not from mc.)
+
+## 15. Xcode and Swift tests on the worker
+
+Michael wants Zude's test suites (which never finished on the MacBook) to
+run on the iMac. `mc shims install` now also covers `xcodebuild` and
+`swift`. Test runs (`xcodebuild test`, `test-without-building`,
+`build-for-testing`, `swift test`) go to the worker. Builds and archives stay
+local because this Mac needs their output. `TEST_RUNNER_*` and
+`SIMCTL_CHILD_*` variables are passed through.
+Worker requirements: Xcode installed and opened once (license + components),
+the same simulator runtimes (e.g. iPhone 17), and code that builds for x86_64
+on an Intel worker.
+Limit: tests started from Xcode's own ⌘U can't be redirected. Only terminal
+and agent runs (Claude Code, Cursor) go through the shims.
+➡️ Onboarding should check Xcode on the worker and offer to install runtimes.
