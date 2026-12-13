@@ -1,6 +1,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 mod auto;
 mod dev;
+mod procs;
 mod ui;
 
 use clap::{Parser, Subcommand};

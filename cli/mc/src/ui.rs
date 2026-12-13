@@ -32,6 +32,10 @@ pub struct UiArgs {
 struct Snapshot {
     local_name: String,
     local: MemoryStats,
+    /// What's using this Mac's memory, grouped and classified.
+    units: Vec<crate::procs::Unit>,
+    /// Result of the last "Move to worker" request.
+    last_move: Option<String>,
     worker: Option<WorkerView>,
     error: Option<String>,
 }
@@ -56,6 +60,22 @@ pub async fn ui(home: &Path, args: UiArgs) -> Result<i32> {
         ..Default::default()
     }));
     tokio::spawn(poll(home.to_path_buf(), args.on.clone(), me, state.clone()));
+    // Refresh the process list less often than memory: it's more work.
+    let st = state.clone();
+    tokio::spawn(async move {
+        loop {
+            if let Ok(u) = tokio::task::spawn_blocking(crate::procs::units).await {
+                st.lock().unwrap().units = u;
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    });
+    // Actions need this token, so other web pages can't trigger them.
+    let token = mc_security::fingerprint(
+        format!("{:?}{}", std::time::SystemTime::now(), std::process::id()).as_bytes(),
+    )[..32]
+        .to_string();
+    let page = PAGE.replace("{{TOKEN}}", &token);
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", args.port)).await?;
     let url = format!("http://localhost:{}", args.port);
@@ -68,16 +88,27 @@ pub async fn ui(home: &Path, args: UiArgs) -> Result<i32> {
             accepted = listener.accept() => {
                 let (mut sock, _) = accepted?;
                 let state = state.clone();
+                let (page, token) = (page.clone(), token.clone());
                 tokio::spawn(async move {
-                    let mut buf = [0u8; 2048];
+                    let mut buf = [0u8; 4096];
                     let n = sock.read(&mut buf).await.unwrap_or(0);
-                    let req = String::from_utf8_lossy(&buf[..n]);
-                    let path = req.split_whitespace().nth(1).unwrap_or("/");
-                    let (ctype, body) = if path.starts_with("/api") {
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let mut first = req.split_whitespace();
+                    let (method, path) = (first.next().unwrap_or("GET"), first.next().unwrap_or("/"));
+                    let authed = req.lines().any(|l| l.eq_ignore_ascii_case(&format!("x-mc-token: {token}")));
+                    let (ctype, body) = if method == "POST" && path.starts_with("/api/move") {
+                        let pid = path.split("pid=").nth(1).and_then(|p| p.split('&').next()).and_then(|p| p.parse::<u32>().ok());
+                        let msg = match (authed, pid) {
+                            (false, _) => "not allowed".to_string(),
+                            (true, None) => "missing pid".to_string(),
+                            (true, Some(pid)) => start_move(pid, state.clone()).await,
+                        };
+                        ("application/json", serde_json::json!({ "message": msg }).to_string())
+                    } else if path.starts_with("/api") {
                         let snap = state.lock().unwrap().clone();
                         ("application/json", serde_json::to_string(&snap).unwrap_or_default())
                     } else {
-                        ("text/html; charset=utf-8", PAGE.to_string())
+                        ("text/html; charset=utf-8", page)
                     };
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -88,6 +119,40 @@ pub async fn ui(home: &Path, args: UiArgs) -> Result<i32> {
             }
             _ = tokio::signal::ctrl_c() => return Ok(0),
         }
+    }
+}
+
+/// Plan a move, then stop the unit here and restart it on the worker.
+async fn start_move(pid: u32, state: Arc<Mutex<Snapshot>>) -> String {
+    let plan = match tokio::task::spawn_blocking(move || crate::procs::plan_move(pid)).await {
+        Ok(Ok(p)) => p,
+        Ok(Err(e)) => return format!("Can't move it: {e:#}"),
+        Err(e) => return format!("Can't move it: {e}"),
+    };
+    let msg = format!(
+        "Moving `{} {}` from {} to the worker{}. Logs: {}",
+        plan.tool,
+        plan.args.join(" "),
+        plan.cwd.display(),
+        if plan.ports.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " (port {} stays on localhost)",
+                plan.ports
+                    .iter()
+                    .map(u16::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        },
+        plan.log.display()
+    );
+    state.lock().unwrap().last_move = Some(msg.clone());
+    match tokio::task::spawn_blocking(move || crate::procs::execute_move(&plan)).await {
+        Ok(Ok(())) => msg,
+        Ok(Err(e)) => format!("Move failed: {e:#}"),
+        Err(e) => format!("Move failed: {e}"),
     }
 }
 
