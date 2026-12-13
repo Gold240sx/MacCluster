@@ -429,3 +429,55 @@ struct ShimsHint: View {
         }
     }
 }
+
+/// Guard asks before auto-pausing; answer here, in the menu bar or in the
+/// notification.
+struct PauseRequestCard: View {
+    @EnvironmentObject var model: AppModel
+    var compact = false
+    @State private var answering = false
+
+    var body: some View {
+        if let r = model.snapshot.pauseRequest, r.answer == nil, r.secondsLeft > 0 {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    Image(systemName: "pause.circle.fill").font(.title2).foregroundStyle(Color.mcCompressed)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Pause \(r.name)?").font(.system(.headline, design: .rounded))
+                        Text("\(fmt(r.memory)), growing \(fmt(r.growthPerMin))/min · \(r.reason)")
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(compact ? 2 : 3)
+                    }
+                    Spacer()
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        Text("\(r.secondsLeft)s").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }
+                if !compact {
+                    Text("Pausing freezes it without losing anything; resume any time. If nobody answers, it keeps running.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 8))
+                layout {
+                    Button("Pause just this once") { answer(r, "once") }
+                        .buttonStyle(.borderedProminent).tint(Color.mcCompressed)
+                    Button("Always auto-pause") { answer(r, "always") }
+                    Button("Don't auto-pause this app") { answer(r, "never") }
+                    Button("Not now") { answer(r, "skip") }
+                }
+                .controlSize(compact ? .small : .regular)
+                .disabled(answering)
+            }
+            .padding(compact ? 12 : 16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .glassCard(highlight: .mcCompressed)
+        }
+    }
+
+    private func answer(_ r: PauseRequest, _ choice: String) {
+        answering = true
+        Task {
+            await model.answerPause(r.id, choice)
+            answering = false
+        }
+    }
+}

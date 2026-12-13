@@ -85,9 +85,36 @@ public final class DashboardServer: @unchecked Sendable {
         URL(string: "http://127.0.0.1:\(port)\(path)")!
     }
 
+    /// Polls are authenticated: guard only sends its pause questions to
+    /// the app while authed polls keep arriving.
     public func snapshot() async throws -> Snapshot {
-        let (data, _) = try await session.data(from: url("/api"))
+        var req = URLRequest(url: url("/api"))
+        req.setValue(token, forHTTPHeaderField: "X-MC-Token")
+        let (data, _) = try await session.data(for: req)
         return try Snapshot.decode(data)
+    }
+
+    /// POST /api/<path>?<query> with the token; returns the reply message.
+    public func post(_ path: String, _ query: [String: String]) async throws -> String {
+        var c = URLComponents(url: url("/api/\(path)"), resolvingAgainstBaseURL: false)!
+        c.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        var req = URLRequest(url: c.url!)
+        req.httpMethod = "POST"
+        req.setValue(token, forHTTPHeaderField: "X-MC-Token")
+        let (data, _) = try await session.data(for: req)
+        struct Reply: Decodable { var message: String }
+        if let m = try? JSONDecoder().decode(Reply.self, from: data).message { return m }
+        throw StudioError("This version of mc doesn't support \(path) yet. Rebuild with the latest dev-offload.")
+    }
+
+    /// once | always | never | skip
+    public func pauseAnswer(id: String, choice: String) async throws -> String {
+        try await post("pause_answer", ["id": id, "choice": choice])
+    }
+
+    /// ask | always | never
+    public func setPausePolicy(name: String, policy: String) async throws -> String {
+        try await post("pause_policy", ["name": name, "policy": policy])
     }
 
     /// POST /api/<action>?pid=N and return the message the dashboard sends back.

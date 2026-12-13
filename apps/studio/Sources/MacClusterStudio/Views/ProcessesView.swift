@@ -23,6 +23,7 @@ struct ProcessesView: View {
                 PageHeader(title: "Memory & Moves",
                            subtitle: "Footprint per app, including compressed and swapped memory.",
                            symbol: "list.bullet.rectangle.portrait")
+                PauseRequestCard()
                 InterruptedMovesCard()
                 ShimsHint()
                 summary(s, dups)

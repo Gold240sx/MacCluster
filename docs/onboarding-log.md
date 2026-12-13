@@ -536,3 +536,13 @@ when a terminal app's shell doesn't see them.
 - CLI: `mc pause-policy [NAME] [ask|always|never] [--json]` and `mc pause-answer [once|always|never|skip] [--json]`.
 
 **Onboarding implication:** First run should explain that guard always asks the first time, and where the saved rules live (dashboard "Auto-pause rules", with an "Ask instead" button). Studio must send `X-MC-Token` on its `GET /api` polls, or guard will fall back to the dialog.
+
+## 31. Studio answers guard's pause question
+
+Studio sends its token on every `/api` poll, so guard asks in the app
+instead of an osascript dialog while Studio is open. The question shows
+as a card on Overview, Memory & Moves and in the menu bar (with a
+countdown), and as a notification with the four answers, plus a Dock
+bounce. Protection lists saved per-app policies with an Ask / Always /
+Never picker.
+➡️ Onboarding: ask for notification permission when guard is turned on.

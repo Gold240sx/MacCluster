@@ -28,6 +28,7 @@ struct MenuBarView: View {
         VStack(alignment: .leading, spacing: 12) {
             header
             if model.role?.sendsWork ?? true {
+                PauseRequestCard(compact: true)
                 InterruptedMovesCard(compact: true)
                 rings(s)
                 HStack(spacing: 8) {

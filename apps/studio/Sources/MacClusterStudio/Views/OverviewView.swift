@@ -25,6 +25,7 @@ struct OverviewView: View {
                           systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(Color.mcCompressed).font(.callout).textSelection(.enabled)
                 }
+                PauseRequestCard()
                 InterruptedMovesCard()
                 ShimsHint()
                 PoolHero(snapshot: s)

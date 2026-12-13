@@ -30,6 +30,7 @@ struct ProtectionView: View {
                         if working { ProgressView().controlSize(.small) }
                     }
                 }
+                PausePolicyCard()
                 Card(title: "Run on the worker automatically", subtitle: model.status.shimsInstalled ? "on" : "off") {
                     Text("Makes `pnpm dev`, `npm test`, `yarn build`, `bun`, `xcodebuild test` and `swift test` start on the worker when it's reachable, from any terminal or coding agent. Falls back to this Mac in under a second when it isn't.")
                         .font(.callout).foregroundStyle(.secondary)
@@ -57,5 +58,35 @@ struct ProtectionView: View {
         working = true
         await model.setGuard(on, auto: auto)
         working = false
+    }
+}
+
+/// Per-app answer to "auto-pause this?": ask (default), always or never.
+struct PausePolicyCard: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        let policies = model.snapshot.pausePolicy.sorted { $0.key.localizedCaseInsensitiveCompare($1.key) == .orderedAscending }
+        Card(title: "Auto-pause per app", subtitle: "everything else: ask first") {
+            if policies.isEmpty {
+                Text("When guard asks about an app, \"Always auto-pause\" or \"Don't auto-pause this app\" saves the choice here.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            ForEach(policies, id: \.key) { name, policy in
+                HStack {
+                    Image(systemName: policy == "never" ? "hand.raised.fill" : "pause.circle.fill")
+                        .foregroundStyle(policy == "never" ? Color.mcRemote : Color.mcCompressed)
+                    Text(name).font(.callout.weight(.medium))
+                    Spacer()
+                    Picker("", selection: Binding(get: { policy }, set: { new in Task { await model.setPausePolicy(name, new) } })) {
+                        Text("Ask first").tag("ask")
+                        Text("Always auto-pause").tag("always")
+                        Text("Never auto-pause").tag("never")
+                    }
+                    .labelsHidden()
+                    .frame(width: 190)
+                }
+            }
+        }
     }
 }

@@ -119,6 +119,13 @@ final class StudioCoreTests: XCTestCase {
         XCTAssertEqual(s.skipped?.first?.reason, "pnpm store")
     }
 
+    func testPauseRequest() throws {
+        let s = try Snapshot.decode(Data(#"{"pause_request":{"id":"a1","pid":9,"name":"Zude","key":"Zude","is_app":true,"memory":9000000000,"growth_per_min":1500000000,"reason":"near the swap limit","at":1,"expires":46,"answer":null},"pause_policy":{"Zude":"never"}}"#.utf8))
+        XCTAssertEqual(s.pauseRequest?.growthPerMin, 1_500_000_000)
+        XCTAssertEqual(s.pauseRequest?.isApp, true)
+        XCTAssertEqual(s.pausePolicy["Zude"], "never")
+    }
+
     func testUnknownKind() throws {
         let s = try Snapshot.decode(Data(#"{"units":[{"pid":1,"name":"a","detail":"","kind":"new_kind","memory":1,"processes":1,"hint":""}]}"#.utf8))
         XCTAssertEqual(s.units.first?.kind, .unknown)

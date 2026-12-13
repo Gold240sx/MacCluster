@@ -211,6 +211,23 @@ public struct Hosting: Codable, Equatable, Sendable {
     }
 }
 
+/// Guard asking whether to pause a runaway process (answered in Studio).
+public struct PauseRequest: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var pid: UInt32
+    public var name: String
+    public var key: String
+    public var isApp: Bool
+    public var memory: UInt64
+    public var growthPerMin: UInt64
+    public var reason: String
+    public var at: UInt64
+    public var expires: UInt64
+    public var answer: String?
+
+    public var secondsLeft: Int { max(0, Int(expires) - Int(Date().timeIntervalSince1970)) }
+}
+
 /// A move whose background mover died before finishing.
 public struct InterruptedMove: Codable, Equatable, Identifiable, Sendable {
     public var mover: UInt32
@@ -235,6 +252,9 @@ public struct Snapshot: Codable, Equatable, Sendable {
     public var worker: WorkerView?
     public var hosting: Hosting?
     public var interruptedMoves: [InterruptedMove] = []
+    public var pauseRequest: PauseRequest?
+    /// App name → "always" | "never". Missing means ask.
+    public var pausePolicy: [String: String] = [:]
     public var error: String?
 
     public init() {}
@@ -252,6 +272,8 @@ public struct Snapshot: Codable, Equatable, Sendable {
         worker = try c.decodeIfPresent(WorkerView.self, forKey: .worker)
         hosting = try c.decodeIfPresent(Hosting.self, forKey: .hosting)
         interruptedMoves = try c.decodeIfPresent([InterruptedMove].self, forKey: .interruptedMoves) ?? []
+        pauseRequest = try c.decodeIfPresent(PauseRequest.self, forKey: .pauseRequest)
+        pausePolicy = try c.decodeIfPresent([String: String].self, forKey: .pausePolicy) ?? [:]
         error = try c.decodeIfPresent(String.self, forKey: .error)
     }
 

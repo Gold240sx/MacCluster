@@ -123,6 +123,9 @@ final class AppModel: ObservableObject {
             return
         }
         missingBinaries = MC.binary("mc") == nil
+        if Bundle.main.bundleIdentifier != nil {
+            notifications = PauseNotifications(model: self)
+        }
         // Our private `mc ui` goes with us. Moved jobs live in their own
         // detached movers, so quitting never touches them.
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { [server] _ in
@@ -210,6 +213,10 @@ final class AppModel: ObservableObject {
             connectedToDashboard = true
             record(s)
             snapshot = s
+            if let req = s.pauseRequest, req.answer == nil, req.id != lastPauseAsked {
+                lastPauseAsked = req.id
+                announce(req)
+            }
             if s.wear.smartctlMissing { await installSmartTools() }
         } catch {
             failures += 1
@@ -268,6 +275,36 @@ final class AppModel: ObservableObject {
 
     func resume(_ p: PausedProcess) async {
         await act(p.pid) { try await self.server.resume(pid: p.pid) }
+    }
+
+    // MARK: Guard's pause questions
+
+    private var lastPauseAsked: String?
+    private var notifications: PauseNotifications?
+
+    /// A banner with the four answers, plus a Dock bounce.
+    private func announce(_ r: PauseRequest) {
+        _ = NSApp?.requestUserAttention(.criticalRequest)
+        notifications?.post(r)
+    }
+
+    func answerPause(_ id: String, _ choice: String) async {
+        do {
+            banner = try await server.pauseAnswer(id: id, choice: choice)
+            if let s = try? await server.snapshot() { snapshot = s }
+        } catch {
+            banner = error.localizedDescription
+        }
+        notifications?.clear(id)
+    }
+
+    func setPausePolicy(_ name: String, _ policy: String) async {
+        do {
+            banner = try await server.setPausePolicy(name: name, policy: policy)
+            if let s = try? await server.snapshot() { snapshot = s }
+        } catch {
+            banner = error.localizedDescription
+        }
     }
 
     // MARK: Cleanup
@@ -390,5 +427,62 @@ final class AppModel: ObservableObject {
     func setRole(_ r: Role) {
         roleRaw = r.rawValue
         start()
+    }
+}
+
+/// Guard's "pause this?" question as a notification with answer buttons,
+/// so it can be answered while Studio is in the background.
+final class PauseNotifications: NSObject, UNUserNotificationCenterDelegate {
+    weak var model: AppModel?
+    static let category = "MC_PAUSE"
+    static let choices: [(id: String, title: String)] = [
+        ("once", "Pause just this once"),
+        ("always", "Always auto-pause"),
+        ("never", "Don't auto-pause this app"),
+        ("skip", "Not now"),
+    ]
+
+    init(model: AppModel) {
+        self.model = model
+        super.init()
+        let c = UNUserNotificationCenter.current()
+        c.delegate = self
+        let actions = Self.choices.map {
+            UNNotificationAction(identifier: $0.id, title: $0.title, options: $0.id == "skip" ? [] : [.destructive])
+        }
+        c.setNotificationCategories([UNNotificationCategory(identifier: Self.category, actions: actions, intentIdentifiers: [])])
+        c.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    func post(_ r: PauseRequest) {
+        let content = UNMutableNotificationContent()
+        content.title = "Pause \(r.name)?"
+        content.body = "It's using \(Format.bytes(r.memory)) and growing \(Format.bytes(r.growthPerMin))/min: \(r.reason). Paused apps freeze but lose nothing."
+        content.sound = .default
+        content.categoryIdentifier = Self.category
+        content.userInfo = ["id": r.id]
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "pause-\(r.id)", content: content, trigger: nil))
+    }
+
+    func clear(_ id: String) {
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["pause-\(id)"])
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound])
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let id = response.notification.request.content.userInfo["id"] as? String
+        let choice = response.actionIdentifier
+        if let id, Self.choices.contains(where: { $0.id == choice }) {
+            Task { @MainActor in await self.model?.answerPause(id, choice) }
+        } else {
+            // Clicked the banner itself: bring Studio forward to answer there.
+            Task { @MainActor in NSApp.activate(ignoringOtherApps: true) }
+        }
+        completionHandler()
     }
 }
