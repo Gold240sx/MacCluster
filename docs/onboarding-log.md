@@ -77,9 +77,13 @@ and grouping helper processes by app.
 
 ## 5. `mc dev` (offload a dev server)
 
-Built and tested here (Linux, then CI on Intel and Apple Silicon Mac
-runners). Not yet tried on the real Macs. Steps to try are in
-[mc-dev.md](mc-dev.md); results get recorded here.
+| # | Step | Result | Onboarding implication |
+|---|------|--------|------------------------|
+| 5.1 | Stopped Zude (the leaking app) on the MacBook | ✅ freed its memory; swap stayed ~13 GB, now held by the Business Dash dev server (~6.3 GB), Xcode's debugger (~3.5 GB), ActiveDock 2 (~1.6 GB) | ➡️ Show *who* owns swap, not just the total. |
+| 5.2 | Ran `pnpm dev` instead of `mc dev` | ❌ started a second local server; Next.js refused because the old one (PID 22916) still held port 3000 | ➡️ `mc dev` should detect a local server on the same port/project and offer to stop it and take over. |
+| 5.3 | `kill 22916`, then `mc dev -p 3000 -- sh -c "pnpm install && pnpm dev"` from `apps/web` | ✅ synced the monorepo, installed and ran Next.js 16 (Turbopack) on the iMac; `localhost:3000` kept working on the MacBook through the tunnel | First real offload. |
+| 5.4 | `mc ui` | ✅ Pool in / Pool out showed the dev server's memory on the iMac | — |
+| 5.5 | MacBook swap afterwards | ⚠️ still ~11 GB (from 12.3 GB) | macOS leaves already-swapped pages of *other* apps on disk until they're touched or the app restarts, so "swap used" lags. ➡️ Lead with memory pressure and live swap traffic (now in `mc ui`), and explain that parked swap clears over time or on restart. |
 
 ## 6. Live dashboard (`mc ui`)
 

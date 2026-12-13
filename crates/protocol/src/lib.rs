@@ -64,6 +64,12 @@ pub struct MemoryStats {
     pub swap_total: u64,
     /// macOS "memory free percentage" (higher is better), if known.
     pub pressure_free_pct: Option<u8>,
+    /// Bytes read back from swap since boot (cumulative).
+    #[serde(default)]
+    pub swapped_in: u64,
+    /// Bytes written to swap since boot (cumulative).
+    #[serde(default)]
+    pub swapped_out: u64,
 }
 
 /// A job running on an agent, for dashboards.

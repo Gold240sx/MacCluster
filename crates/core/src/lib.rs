@@ -106,7 +106,11 @@ fn macos_memory() -> Option<MemoryStats> {
         parse_swapusage(&run_out("/usr/sbin/sysctl", &["-n", "vm.swapusage"]).unwrap_or_default());
     let pressure_free_pct = run_out("/usr/sbin/sysctl", &["-n", "kern.memorystatus_level"])
         .and_then(|s| s.trim().parse().ok());
+    let swapped_in = get("Swapins");
+    let swapped_out = get("Swapouts");
     Some(MemoryStats {
+        swapped_in,
+        swapped_out,
         total,
         app,
         wired,
@@ -166,6 +170,8 @@ fn linux_memory() -> Option<MemoryStats> {
         swap_used,
         swap_total,
         pressure_free_pct: Some((get("MemAvailable:") * 100 / total.max(1)) as u8),
+        swapped_in: 0,
+        swapped_out: 0,
     })
 }
 

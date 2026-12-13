@@ -63,8 +63,9 @@
       <div class="sub">MacBook work running in the iMac's memory</div>
     </div>
     <div class="panel">
-      <div class="label"><span id="lname">This Mac</span> swap in use</div>
-      <div class="big" id="swap">–</div>
+      <div class="label"><span id="lname">This Mac</span> right now</div>
+      <div class="big" id="health">–</div>
+      <div class="sub" id="healthsub">&nbsp;</div>
       <div class="sub" id="swapdelta">&nbsp;</div>
     </div>
     <div class="panel">
@@ -119,7 +120,7 @@ const used = m => m.app + m.wired + m.compressed;
 const dur = s => s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const history = [];
-let firstSwap = null;
+let firstSwap = null, prev = null;
 
 function machine(title, m, extra) {
   if (!m || !m.total) return `<h2>${esc(title)}</h2><div class="empty">Not connected</div>`;
@@ -175,12 +176,26 @@ async function tick() {
 
   const off = W ? W.offloaded : 0;
   document.getElementById('offloaded').innerHTML = big(off);
-  document.getElementById('swap').innerHTML = big(L.swap_used);
-  document.getElementById('swap').className = 'big' + (L.swap_used > GB ? ' bad' : '');
+  // Swap *used* lags: macOS leaves old pages parked on disk until they're
+  // touched. What slows a Mac down is swap *activity*, so lead with that.
+  let rate = null;
+  if (prev && L.swapped_in + L.swapped_out > 0) {
+    const secs = Math.max(1, (Date.now() - prev.t) / 1000);
+    rate = ((L.swapped_in - prev.i) + (L.swapped_out - prev.o)) / secs;
+  }
+  prev = { t: Date.now(), i: L.swapped_in, o: L.swapped_out };
+  const busy = rate !== null && rate > (4 << 20);
+  const low = L.pressure_free_pct != null && L.pressure_free_pct < 20;
+  const h = document.getElementById('health');
+  h.textContent = busy ? 'Swapping' : low ? 'Tight' : 'Healthy';
+  h.className = 'big ' + (busy || low ? 'bad' : 'remote');
+  document.getElementById('healthsub').textContent =
+    (L.pressure_free_pct != null ? `${L.pressure_free_pct}% memory free (macOS)` : '') +
+    (rate === null ? '' : ` · swap traffic ${fmt(rate)}/s`);
   if (firstSwap === null) firstSwap = L.swap_used;
   const d = L.swap_used - firstSwap;
-  document.getElementById('swapdelta').textContent = Math.abs(d) < 64 << 20 ? 'about the same as when this page opened' :
-    `${d < 0 ? '↓' : '↑'} ${fmt(Math.abs(d))} since this page opened`;
+  document.getElementById('swapdelta').textContent = `${fmt(L.swap_used)} parked in swap` +
+    (Math.abs(d) < 64 << 20 ? (busy ? '' : ' (old pages; clears as apps touch them or restart)') : ` · ${d < 0 ? '↓' : '↑'} ${fmt(Math.abs(d))} since opened`);
 
   const total = L.total + (W ? W.memory.total : 0);
   const inUse = used(L) + (W ? used(W.memory) : 0);
