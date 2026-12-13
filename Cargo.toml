@@ -26,6 +26,16 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 clap = { version = "4", features = ["derive"] }
 uuid = { version = "1", features = ["v4", "serde"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
+rcgen = "0.14"
+ring = "0.17"
+mdns-sd = "0.22"
+dirs = "6"
+hex = "0.4"
+libc = "0.2"
+hostname = "0.4"
+tempfile = "3"
 mc-protocol = { path = "crates/protocol" }
 mc-core = { path = "crates/core" }
 mc-transport = { path = "crates/transport" }

@@ -1,9 +1,21 @@
+use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand};
+use mc_protocol::{Message, RunRequest, Stream};
+use mc_security::{Identity, Peer, TrustStore};
+use mc_transport::session::Session;
+use mc_transport::{read_message, write_message};
+use std::io::Write;
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::path::PathBuf;
+use std::time::Duration;
 
 /// MacCluster: run work on the other Macs you own.
 #[derive(Parser)]
 #[command(name = "mc", version)]
 struct Cli {
+    /// Where identity and trust are stored (or set MACCLUSTER_HOME).
+    #[arg(long, global = true)]
+    home: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -11,24 +23,286 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// List MacCluster agents on the local network.
-    Machines,
+    Machines {
+        /// Seconds to listen for agents.
+        #[arg(long, default_value_t = 2)]
+        wait: u64,
+    },
     /// Pair with an agent using the code it displays.
-    Pair { machine: String },
+    Pair {
+        /// Agent name from `mc machines`, or host[:port].
+        machine: String,
+        /// The pairing code shown by the agent (prompted for if omitted).
+        #[arg(long)]
+        code: Option<String>,
+    },
     /// Run a command on another Mac and stream its output.
     Run {
+        /// Which paired Mac to use. Optional if only one is paired.
         #[arg(long)]
         on: Option<String>,
-        #[arg(trailing_var_arg = true, required = true)]
+        /// Working directory on the worker (defaults to its home folder).
+        #[arg(long)]
+        cwd: Option<String>,
+        /// Environment variables for the job, as KEY=VALUE.
+        #[arg(long = "env", value_name = "KEY=VALUE")]
+        env: Vec<String>,
+        #[arg(trailing_var_arg = true, required = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
 }
 
-fn main() -> anyhow::Result<()> {
+#[tokio::main]
+async fn main() {
+    match real_main().await {
+        Ok(code) => std::process::exit(code),
+        Err(e) => {
+            eprintln!("mc: {e:#}");
+            std::process::exit(1);
+        }
+    }
+}
+
+async fn real_main() -> Result<i32> {
     let cli = Cli::parse();
-    let name = match cli.command {
-        Command::Machines => "machines",
-        Command::Pair { .. } => "pair",
-        Command::Run { .. } => "run",
+    let home = cli.home.unwrap_or_else(mc_security::default_home);
+    match cli.command {
+        Command::Machines { wait } => machines(&home, wait).await,
+        Command::Pair { machine, code } => pair(&home, &machine, code).await,
+        Command::Run {
+            on,
+            cwd,
+            env,
+            command,
+        } => run(&home, on, cwd, env, command).await,
+    }
+}
+
+async fn machines(home: &std::path::Path, wait: u64) -> Result<i32> {
+    let trust = TrustStore::load(home)?;
+    let found =
+        tokio::task::spawn_blocking(move || mc_discovery::browse(Duration::from_secs(wait), None))
+            .await??;
+    if found.is_empty() {
+        println!("No MacCluster agents found. Is `mc-agent` running on the other Mac, on the same network?");
+        return Ok(0);
+    }
+    println!(
+        "{:<24} {:<8} {:>8}  {:<8} ADDRESS",
+        "NAME", "ARCH", "MEMORY", "PAIRED"
+    );
+    for f in found {
+        let paired = f
+            .fingerprint
+            .as_deref()
+            .and_then(|fp| trust.worker_by_fp(fp))
+            .is_some();
+        println!(
+            "{:<24} {:<8} {:>8}  {:<8} {}",
+            f.name,
+            f.arch.unwrap_or_default(),
+            f.memory_bytes.map(mc_core::format_gb).unwrap_or_default(),
+            if paired { "yes" } else { "no" },
+            f.addrs.first().map(|a| a.to_string()).unwrap_or_default()
+        );
+    }
+    Ok(0)
+}
+
+/// Find a Mac on the network and connect to it. A paired Mac's last known
+/// address is tried first; Bonjour and plain host names are the fallback.
+async fn connect(
+    target: &str,
+    trust: &TrustStore,
+    id: &Identity,
+    me: &mc_protocol::MachineInfo,
+) -> Result<Session> {
+    if let Some(a) = trust
+        .worker_by_name(target)
+        .and_then(|p| p.address.as_deref())
+        .and_then(|a| a.parse::<SocketAddr>().ok())
+    {
+        if let Ok(s) = Session::open(id, me, &[a]).await {
+            return Ok(s);
+        }
+    }
+    let name = target.to_string();
+    let found = tokio::task::spawn_blocking(move || {
+        mc_discovery::browse(Duration::from_secs(3), Some(&name))
+    })
+    .await??;
+    let mut addrs: Vec<SocketAddr> = found
+        .into_iter()
+        .find(|f| f.name.eq_ignore_ascii_case(target))
+        .map(|f| f.addrs)
+        .unwrap_or_default();
+    if addrs.is_empty() {
+        let with_port = if target.contains(':') {
+            target.to_string()
+        } else {
+            format!("{target}:{}", mc_core::DEFAULT_AGENT_PORT)
+        };
+        if let Ok(it) = with_port.to_socket_addrs() {
+            addrs.extend(it);
+        }
+    }
+    if addrs.is_empty() {
+        bail!("couldn't find a Mac called {target}. Try `mc machines`, or give its address");
+    }
+    Session::open(id, me, &addrs).await
+}
+
+fn load(home: &std::path::Path) -> Result<(Identity, TrustStore, mc_protocol::MachineInfo)> {
+    let id = Identity::load_or_create(home)?;
+    let trust = TrustStore::load(home)?;
+    Ok((id, trust, mc_core::local_machine(&mc_core::local_name())))
+}
+
+async fn pair(home: &std::path::Path, target: &str, code: Option<String>) -> Result<i32> {
+    let (id, mut trust, me) = load(home)?;
+    let mut s = connect(target, &trust, &id, &me).await?;
+    println!(
+        "Connected to {} at {} (fingerprint {}).",
+        s.server.name,
+        s.addr,
+        mc_security::short(&s.server_fp)
+    );
+    let code = match code {
+        Some(c) => c,
+        None => {
+            print!(
+                "Enter the pairing code shown by mc-agent on {}: ",
+                s.server.name
+            );
+            std::io::stdout().flush()?;
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line)?;
+            line
+        }
     };
-    anyhow::bail!("`mc {name}` lands in the Foundation milestone")
+    let proof = mc_security::pairing_proof(code.trim(), &id.fingerprint, &s.server_fp);
+    write_message(&mut s.stream, &Message::Pair { proof }).await?;
+    match read_message(&mut s.stream).await? {
+        Some(Message::Paired) => {
+            TrustStore::upsert(
+                &mut trust.workers,
+                Peer {
+                    name: s.server.name.clone(),
+                    fingerprint: s.server_fp.clone(),
+                    address: Some(s.addr.to_string()),
+                },
+            );
+            trust.save(home)?;
+            println!(
+                "Paired with {}. Try: mc run --on {} -- uname -a",
+                s.server.name, s.server.name
+            );
+            Ok(0)
+        }
+        Some(Message::Error { message, .. }) => bail!("pairing failed: {message}"),
+        other => bail!("unexpected reply: {other:?}"),
+    }
+}
+
+async fn run(
+    home: &std::path::Path,
+    on: Option<String>,
+    cwd: Option<String>,
+    env: Vec<String>,
+    command: Vec<String>,
+) -> Result<i32> {
+    let (id, mut trust, me) = load(home)?;
+    let target = match on {
+        Some(t) => t,
+        None => match trust.workers.as_slice() {
+            [only] => only.name.clone(),
+            [] => bail!("no paired Macs yet. Run `mc machines`, then `mc pair <name>`"),
+            _ => bail!("more than one Mac is paired; choose one with --on <name>"),
+        },
+    };
+    let s = connect(&target, &trust, &id, &me).await?;
+    // Pin the agent's certificate: refuse to send work to an impostor.
+    let Some(peer) = trust.worker_by_fp(&s.server_fp).cloned() else {
+        bail!(
+            "{} at {} isn't paired with this Mac (or its identity changed). Run `mc pair {}`",
+            s.server.name,
+            s.addr,
+            target
+        );
+    };
+    if peer.address.as_deref() != Some(&s.addr.to_string()) {
+        TrustStore::upsert(
+            &mut trust.workers,
+            Peer {
+                address: Some(s.addr.to_string()),
+                ..peer
+            },
+        );
+        let _ = trust.save(home);
+    }
+
+    let env = env
+        .into_iter()
+        .map(|kv| {
+            kv.split_once('=')
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .ok_or_else(|| anyhow!("--env needs KEY=VALUE, got {kv}"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let job_id = uuid::Uuid::new_v4();
+    let (program, args) = command.split_first().context("no command given")?;
+    let (mut rd, mut wr) = tokio::io::split(s.stream);
+    write_message(
+        &mut wr,
+        &Message::Run(RunRequest {
+            job_id,
+            program: program.clone(),
+            args: args.to_vec(),
+            cwd,
+            env,
+        }),
+    )
+    .await?;
+
+    let (tx, mut inbox) = tokio::sync::mpsc::channel(64);
+    tokio::spawn(async move {
+        loop {
+            let m = read_message(&mut rd).await;
+            let end = !matches!(m, Ok(Some(_)));
+            if tx.send(m).await.is_err() || end {
+                break;
+            }
+        }
+    });
+
+    let mut cancelled = false;
+    let mut stdout = std::io::stdout();
+    let mut stderr = std::io::stderr();
+    loop {
+        tokio::select! {
+            m = inbox.recv() => match m {
+                Some(Ok(Some(Message::Output { stream, data, .. }))) => {
+                    match stream {
+                        Stream::Stdout => { stdout.write_all(data.as_bytes())?; stdout.flush()?; }
+                        Stream::Stderr => { stderr.write_all(data.as_bytes())?; stderr.flush()?; }
+                    }
+                }
+                Some(Ok(Some(Message::Exit { code, .. }))) => {
+                    return Ok(if cancelled { 130 } else { code.unwrap_or(1) });
+                }
+                Some(Ok(Some(Message::Error { message, .. }))) => eprintln!("mc: {message}"),
+                Some(Ok(Some(_))) => {}
+                Some(Ok(None)) | None => bail!("connection to {} closed before the job finished", target),
+                Some(Err(e)) => return Err(e),
+            },
+            _ = tokio::signal::ctrl_c() => {
+                if cancelled {
+                    return Ok(130);
+                }
+                cancelled = true;
+                eprintln!("\nmc: stopping job on {target} (press Ctrl-C again to leave it running)");
+                write_message(&mut wr, &Message::Cancel { job_id }).await?;
+            }
+        }
+    }
 }

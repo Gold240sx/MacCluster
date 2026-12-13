@@ -19,10 +19,24 @@ heavy work (test suites, builds, dependency installs) to an idle desktop.
 
 ## Roadmap
 
-1. **Repo setup** (this commit)
-2. **Foundation:** discovery, pairing, encrypted transport, `mc run` with streamed logs
+1. **Repo setup** ✓
+2. **Foundation** ✓ discovery, pairing, encrypted transport, `mc run` with streamed logs
 3. **Real test runs:** incremental project sync, per-worker Node, Jest/Vitest
 4. **Smart scheduling:** profiling, adaptive concurrency, automatic machine choice
+
+## Try it
+
+See [docs/try-foundation.md](docs/try-foundation.md) to run a command on
+one Mac from another.
+
+## How trust works
+
+Each Mac has a self-signed certificate. Connections use mutual TLS 1.3
+(with post-quantum key exchange). Pairing proves a 6-digit code shown on
+the worker without sending it: the client sends an HMAC of both
+certificate fingerprints keyed by the code, so a machine in the middle
+cannot reuse it. After pairing, each side pins the other's fingerprint.
+Three wrong codes replace the code.
 
 ## Build
 

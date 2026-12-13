@@ -11,3 +11,9 @@ mc-protocol.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
+mc-security.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

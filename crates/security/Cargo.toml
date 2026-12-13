@@ -8,3 +8,12 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+ring.workspace = true
+rcgen.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+dirs.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

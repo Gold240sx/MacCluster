@@ -29,7 +29,6 @@ impl Arch {
 /// Static facts about a machine, exchanged during the handshake.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MachineInfo {
-    pub id: Uuid,
     pub name: String,
     pub arch: Arch,
     pub cpu_cores: u32,
@@ -56,10 +55,17 @@ pub enum Stream {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Message {
+    /// First message in each direction after the TLS handshake.
     Hello {
         protocol_version: u32,
         machine: MachineInfo,
     },
+    /// Client asks an agent to trust it. `proof` is an HMAC over both
+    /// certificate fingerprints keyed by the agent's pairing code.
+    Pair {
+        proof: String,
+    },
+    Paired,
     Run(RunRequest),
     Output {
         job_id: Uuid,

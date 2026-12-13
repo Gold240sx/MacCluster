@@ -8,3 +8,5 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+mdns-sd.workspace = true
+mc-protocol.workspace = true
