@@ -242,3 +242,16 @@ mod tests {
         }
     }
 }
+
+/// What a Mac's agent is running for other Macs, as `mc ui` on that same
+/// Mac reads it (no pairing with itself needed).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Hosting {
+    /// Unix seconds when the agent wrote this.
+    pub updated: u64,
+    pub jobs: Vec<JobStats>,
+    /// Memory all those jobs use (this Mac's pool in).
+    pub pool_in: u64,
+    /// Macs with jobs here.
+    pub clients: Vec<String>,
+}

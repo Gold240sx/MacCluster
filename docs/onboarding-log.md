@@ -399,3 +399,18 @@ in Rust; the app reads JSON (`mc ui` API, `mc machines --json`,
 Open questions to verify on the real Macs: whether macOS shows a Local
 Network prompt for the app or for `mc-agent` when it runs from the app,
 and whether the firewall asks again after each ad hoc-signed update.
+
+## 25. The helper's own overview, and SSD wear without Homebrew
+
+Michael: the helper (iMac) should show its own overview and SSD wear too,
+and the app shouldn't make him install smartmontools.
+- mc-agent writes `agent-stats.json` (jobs, pool_in, clients) into its home
+  every 2 s. `mc ui` and Studio on the same Mac read it as `hosting`, with no
+  pairing to itself. The web dashboard shows a "This Mac is a helper" panel.
+- SSD wear is read natively through IOKit's SMART plug-ins: NVMe
+  (IONVMeSMARTInterface, log page 02h) for Apple silicon and T2 Macs, and
+  SATA (IOATASMARTInterface, attributes 241/242/9/177) for drives like
+  the iMac's Samsung 860 EVO. smartctl is only a fallback and is never
+  bundled (GPL; MacCluster will be sold). `wear.ssd.source` says which
+  path the numbers came from.
+➡️ No Homebrew step in onboarding. Show wear for every Mac in the cluster.

@@ -19,6 +19,7 @@ mc-security.workspace = true
 mc-discovery.workspace = true
 libc.workspace = true
 mc-sync.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
