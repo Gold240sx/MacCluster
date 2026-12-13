@@ -1,5 +1,6 @@
 use anyhow::{anyhow, bail, Context, Result};
 mod auto;
+mod clean;
 mod dev;
 mod guard;
 mod procs;
@@ -88,6 +89,8 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Find and delete node_modules folders (never the pnpm store).
+    Clean(clean::CleanArgs),
     /// Make `pnpm dev`, `npm test`, `yarn build`... run on the worker automatically.
     Shims {
         #[command(subcommand)]
@@ -120,6 +123,7 @@ async fn real_main() -> Result<i32> {
     match cli.command {
         Command::Machines { wait, json } => machines(&home, wait, json).await,
         Command::Status { json } => status(&home, json),
+        Command::Clean(args) => clean::clean(args),
         Command::Pair { machine, code } => pair(&home, &machine, code).await,
         Command::Dev(args) => dev::dev(&home, args).await,
         Command::Ui(args) => ui::ui(&home, args).await,

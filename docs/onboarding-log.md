@@ -471,3 +471,21 @@ mover, shows up on the next launch with a single button to fix it.
   (applicationWillTerminate doesn't run on a signal), so quitting normally
   is what cleans it up.
 - Copied to `~/Desktop/MacCluster Studio.app` with ditto.
+
+## 28. One-click cleanup: node_modules
+
+Michael asked for one click to free RAM, purgeable space and the DNS cache,
+and to delete node_modules folders, but never the one pnpm points to. Studio
+does purge, DNS and snapshots. `mc clean` handles node_modules:
+- `mc clean scan [--json] [--root DIR]…` searches ~/dev, ~/Developer,
+  ~/Projects, ~/code, ~/src, ~/Documents, ~/Desktop and the repositories of
+  running JS processes. It lists real node_modules folders only (not links),
+  never looks inside them, and reports each size (`du`), age, and whether
+  it's in use (any node/bun/deno/pnpm process working in that repository).
+- Never listed or deleted: the pnpm store (`pnpm store path`,
+  ~/Library/pnpm/store, ~/.pnpm-store, any `.pnpm-store`, store-dir in
+  ~/.npmrc) and MacCluster's worker workspaces.
+- `mc clean delete [--json] PATH…` checks every path again at delete time
+  (still a real node_modules, not in a store, not in use) before removing it.
+➡️ Deleting is safe to undo: `pnpm install` restores node_modules from the
+store in seconds, with no download.
