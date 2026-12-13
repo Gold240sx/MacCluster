@@ -24,7 +24,7 @@ Same steps on both Macs, in Rex Server:
 ```sh
 cd ~/MacCluster            # wherever the repo is
 git fetch origin
-git checkout claude/project-thread-q0i9k1    # main once merged
+git checkout dev-offload    # main once merged
 git pull
 apps/studio/build.sh --install
 open "/Applications/MacCluster Studio.app"
