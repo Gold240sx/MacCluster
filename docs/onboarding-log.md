@@ -449,3 +449,19 @@ Michael asked. Checked each case and hardened them:
   5 s. Tested: a stopped process with a dead owner went from T to S.
 ➡️ The app can be quit at any time. The worst case, a hard kill of the
 mover, shows up on the next launch with a single button to fix it.
+
+## 28. One-click cleanup
+
+Michael asked for one click to free RAM, purgeable space and the DNS
+cache, and to delete project node_modules folders (never pnpm's store).
+Studio's **Clean Up** screen (and a button in the menu bar):
+- One password prompt runs `purge`, `dscacheutil -flushcache` +
+  `killall -HUP mDNSResponder`, and `tmutil thinlocalsnapshots / … 4`
+  (local Time Machine snapshots are most of what macOS calls purgeable).
+  It reports memory released, disk freed and snapshots before/after.
+  Honest note in the UI: purge frees cache, not apps' own memory.
+- node_modules: `mc clean scan --json` lists project folders with size,
+  age and whether a running process uses the project; `mc clean delete`
+  removes the selected ones after a confirmation. In-use folders are
+  locked, and the pnpm store / store-dir are never listed.
+➡️ Product: offer this when memory or disk gets tight, alongside Move.

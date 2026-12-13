@@ -74,6 +74,7 @@ jobs:
           NAME=machines shot MC_STUDIO_PANE=machines
           NAME=worker shot MC_STUDIO_PANE=worker
           NAME=wear shot MC_STUDIO_PANE=wear
+          NAME=cleanup shot MC_STUDIO_PANE=cleanup
           NAME=menubar shot MC_STUDIO_PREVIEW_MENU=1
           NAME=helper shot MC_STUDIO_PANE=overview MC_STUDIO_ROLE=worker
           for f in target/studio/*.png; do echo "=== $(basename $f)"; base64 -i "$f" | tr -d '\n'; echo; echo "=== end"; done

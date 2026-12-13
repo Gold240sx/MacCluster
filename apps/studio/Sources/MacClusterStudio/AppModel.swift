@@ -165,6 +165,14 @@ final class AppModel: ObservableObject {
         worker.pairingCode = "048215"
         worker.firewall = .allowed
         worker.xcode = .selected("26.3 (17C529)")
+        nodeScan = try? Cleanup.parseScan(Cleanup.demoScanJSON)
+        var r = Cleanup.Result()
+        r.diskFreedBytes = 18_400_000_000
+        r.snapshotsBefore = 6
+        r.snapshotsAfter = 0
+        r.steps = ["Released cached memory (purge)", "Flushed the DNS cache", "Thinned local Time Machine snapshots (6 → 0)"]
+        cleanResult = r
+        ramFreed = 1_900_000_000
     }
 
     func start() {
@@ -260,6 +268,52 @@ final class AppModel: ObservableObject {
 
     func resume(_ p: PausedProcess) async {
         await act(p.pid) { try await self.server.resume(pid: p.pid) }
+    }
+
+    // MARK: Cleanup
+
+    @Published var cleanOptions = Cleanup.Options()
+    @Published var cleaning = false
+    @Published var cleanResult: Cleanup.Result?
+    @Published var ramFreed: UInt64?
+    @Published var nodeScan: Cleanup.Scan?
+    @Published var scanningNodeModules = false
+    @Published var deletingNodeModules = false
+
+    func cleanUp() async {
+        cleaning = true
+        defer { cleaning = false }
+        let freeBefore = snapshot.local.free
+        do {
+            cleanResult = try await Cleanup.run(cleanOptions)
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if let s = try? await server.snapshot() { snapshot = s }
+            ramFreed = snapshot.local.free > freeBefore ? snapshot.local.free - freeBefore : 0
+            banner = "Cleaned up: \(fmt(ramFreed ?? 0)) memory released, \(fmt(UInt64(cleanResult?.diskFreedBytes ?? 0))) disk freed."
+        } catch {
+            banner = error.localizedDescription
+        }
+    }
+
+    func scanNodeModules() async {
+        scanningNodeModules = true
+        defer { scanningNodeModules = false }
+        if demo { nodeScan = try? Cleanup.parseScan(Cleanup.demoScanJSON); return }
+        do { nodeScan = try await Cleanup.scanNodeModules() } catch { banner = error.localizedDescription }
+    }
+
+    func deleteNodeModules(_ paths: [String]) async {
+        deletingNodeModules = true
+        defer { deletingNodeModules = false }
+        do {
+            let r = try await Cleanup.delete(paths)
+            var msg = "Deleted \(r.deleted.count) node_modules folder\(r.deleted.count == 1 ? "" : "s"), freed \(fmt(r.freedBytes))."
+            if !r.refused.isEmpty { msg += " Skipped \(r.refused.count): \(r.refused.map(\.reason).joined(separator: "; "))." }
+            banner = msg
+            await scanNodeModules()
+        } catch {
+            banner = error.localizedDescription
+        }
     }
 
     func restartHere(_ m: InterruptedMove) async {

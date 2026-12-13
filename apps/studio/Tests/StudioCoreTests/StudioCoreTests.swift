@@ -111,6 +111,14 @@ final class StudioCoreTests: XCTestCase {
         XCTAssertEqual(s.interruptedMoves.first?.ports, [3000])
     }
 
+    func testCleanScanDecodes() throws {
+        let s = try Cleanup.parseScan(Cleanup.demoScanJSON)
+        XCTAssertEqual(s.items.count, 5)
+        XCTAssertTrue(s.items[1].busy)
+        XCTAssertEqual(s.items[1].inUseBy, "next dev (pid 2002)")
+        XCTAssertEqual(s.skipped?.first?.reason, "pnpm store")
+    }
+
     func testUnknownKind() throws {
         let s = try Snapshot.decode(Data(#"{"units":[{"pid":1,"name":"a","detail":"","kind":"new_kind","memory":1,"processes":1,"hint":""}]}"#.utf8))
         XCTAssertEqual(s.units.first?.kind, .unknown)

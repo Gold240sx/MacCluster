@@ -95,6 +95,14 @@ struct MenuBarView: View {
                     }
                 }
             }
+            Button {
+                Task { await model.cleanUp() }
+            } label: {
+                Label(model.cleaning ? "Cleaning…" : "Clean Up: memory, purgeable space, DNS", systemImage: "sparkles")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered).tint(Color.mcRemote)
+            .disabled(model.cleaning)
             Divider().opacity(0.4)
             HStack {
                 Button {

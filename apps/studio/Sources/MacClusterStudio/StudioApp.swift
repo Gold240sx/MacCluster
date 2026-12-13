@@ -63,13 +63,14 @@ struct RootView: View {
 }
 
 enum Pane: String, Hashable, CaseIterable, Identifiable {
-    case overview, processes, machines, worker, protection, wear
+    case overview, processes, cleanup, machines, worker, protection, wear
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .overview: return "Overview"
         case .processes: return "Memory & Moves"
+        case .cleanup: return "Clean Up"
         case .machines: return "Macs & Pairing"
         case .worker: return "This Mac as Worker"
         case .protection: return "Protection"
@@ -81,6 +82,7 @@ enum Pane: String, Hashable, CaseIterable, Identifiable {
         switch self {
         case .overview: return "gauge.with.dots.needle.33percent"
         case .processes: return "list.bullet.rectangle"
+        case .cleanup: return "sparkles"
         case .machines: return "link"
         case .worker: return "desktopcomputer"
         case .protection: return "shield.lefthalf.filled"
@@ -90,9 +92,9 @@ enum Pane: String, Hashable, CaseIterable, Identifiable {
 
     static func available(for role: Role) -> [Pane] {
         switch role {
-        case .controller: return [.overview, .processes, .machines, .protection, .wear]
-        case .worker: return [.overview, .worker, .machines, .wear]
-        case .both: return [.overview, .processes, .machines, .worker, .protection, .wear]
+        case .controller: return [.overview, .processes, .cleanup, .machines, .protection, .wear]
+        case .worker: return [.overview, .worker, .cleanup, .machines, .wear]
+        case .both: return [.overview, .processes, .cleanup, .machines, .worker, .protection, .wear]
         }
     }
 }
@@ -119,6 +121,7 @@ struct MainView: View {
                 switch selection ?? sections[0] {
                 case .overview: OverviewView()
                 case .processes: ProcessesView()
+                case .cleanup: CleanupView()
                 case .machines: MachinesView()
                 case .worker: WorkerSetupView()
                 case .protection: ProtectionView()
