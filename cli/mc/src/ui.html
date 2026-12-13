@@ -44,7 +44,7 @@
   .empty { color: var(--muted); padding: 14px 0 4px; }
   canvas { width: 100%; height: 160px; display: block; margin-top: 10px; }
   .tag { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; border: 1px solid var(--line); color: var(--muted); }
-  .tag.movable { color: var(--remote); border-color: #1f5c4a; } .tag.restartable { color: var(--wired); border-color: #5c4a1f; }
+  .tag.movable { color: var(--remote); border-color: #1f5c4a; } .tag.restartable { color: var(--wired); border-color: #5c4a1f; } .tag.stoppable { color: var(--wired); border-color: #5c4a1f; }
   button.move { background: var(--remote); color: #062018; border: 0; border-radius: 8px; padding: 5px 12px; font-weight: 600; cursor: pointer; }
   button.move:disabled { opacity: .5; cursor: default; }
   .err { margin-bottom: 14px; border-color: #5a2a2a; color: #ffb3b3; display: none; }
@@ -147,6 +147,11 @@ const history = [];
 async function resumeUnit(pid, btn) {
   btn.disabled = true; btn.textContent = 'Resuming…';
   const r = await (await fetch('/api/resume?pid=' + pid, { method: 'POST', headers: { 'X-MC-Token': TOKEN } })).json();
+  document.getElementById('movemsg').textContent = r.message;
+}
+async function stopUnit(pid, btn) {
+  btn.disabled = true; btn.textContent = 'Stopping…';
+  const r = await (await fetch('/api/stop?pid=' + pid, { method: 'POST', headers: { 'X-MC-Token': TOKEN } })).json();
   document.getElementById('movemsg').textContent = r.message;
 }
 async function moveUnit(pid, btn) {
@@ -309,7 +314,7 @@ async function tick() {
   }
 
   document.getElementById('lname2').textContent = s.local_name;
-  const label = { movable: 'can move', restartable: 'can restart', local: 'stays here' };
+  const label = { movable: 'can move', restartable: 'can restart', stoppable: 'idle, can stop', local: 'stays here' };
   const units = (s.units || []).slice(0, 15);
   const movingOk = !!W;
   if (!document.querySelector('button.move:disabled')) {
@@ -317,7 +322,7 @@ async function tick() {
       units.map(u => `<tr><td class="cmd" title="${esc(u.detail)}">${esc(u.name)}<div class="sub" style="font-family:-apple-system,system-ui">${esc(u.hint)}</div></td>
         <td><span class="tag ${u.kind}">${label[u.kind]}</span></td><td class="num">${u.processes}</td>
         <td class="num ${u.memory > 2 * GB ? 'bad' : ''}">${fmt(u.memory)}</td>
-        <td class="num">${u.kind === 'movable' ? `<button class="move" ${movingOk ? '' : 'disabled title="Worker not connected"'} onclick="moveUnit(${u.pid}, this)">Move to ${esc(name)}</button>` : ''}</td></tr>`).join('')}</table>`
+        <td class="num">${u.kind === 'stoppable' ? `<button class="move" onclick="stopUnit(${u.pid}, this)">Stop</button>` : u.kind === 'movable' ? `<button class="move" ${movingOk ? '' : 'disabled title="Worker not connected"'} onclick="moveUnit(${u.pid}, this)">Move to ${esc(name)}</button>` : ''}</td></tr>`).join('')}</table>`
       : '<div class="empty">Reading processes…</div>';
   }
 

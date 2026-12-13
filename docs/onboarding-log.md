@@ -259,3 +259,17 @@ log is in `~/Library/Application Support/MacCluster/logs/agent.log`.
 switch that owns the service. Updates must restart it automatically.
 Watch for a Local Network prompt for mc-agent the first time it runs as a
 service.
+
+## 18. Java and Xcode left running by other sessions
+
+Observed: 3 Java processes and 2 Xcode instances on the MacBook while another
+agent session built the Android and iPhone apps. The Java processes are
+Gradle and Kotlin compile daemons, which keep 1–2 GB each between builds.
+`mc ui` now labels them "idle, can stop" and has a **Stop** button (SIGTERM,
+allowed only for recognised build daemons). lldb-rpc-server is labelled
+with "stop the debug session in Xcode".
+Not routed: `./gradlew` is a script inside each project, so a PATH shim
+can't catch it, and Android/iOS app builds must produce their output on the
+MacBook anyway.
+➡️ Later: guard could stop idle build daemons by itself (low CPU for a few
+minutes) before pausing anything.

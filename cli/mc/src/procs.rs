@@ -29,7 +29,22 @@ struct Proc {
 pub enum Kind {
     Movable,
     Restartable,
+    /// Idle build daemon: safe to stop, the next build starts a new one.
+    Stoppable,
     Local,
+}
+
+/// Build daemons that hold memory between builds and are safe to stop.
+pub fn build_daemon(args: &str) -> Option<&'static str> {
+    if args.contains("org.gradle.launcher.daemon") || args.contains("GradleDaemon") {
+        Some("Gradle daemon")
+    } else if args.contains("KotlinCompileDaemon") || args.contains("kotlin-daemon") {
+        Some("Kotlin compile daemon")
+    } else if args.contains("org.gradle.workers") || args.contains("GradleWorkerMain") {
+        Some("Gradle worker")
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -170,6 +185,8 @@ fn is_helper(args: &str) -> Option<&'static str> {
         Some(
             "MCP server: one copy runs per editor or agent window. Close windows you're not using.",
         )
+    } else if a.contains("lldb-rpc-server") {
+        Some("Xcode debugger: stop the debug session in Xcode (Cmd-.) when you aren't debugging.")
     } else if a.contains("tsserver")
         || a.contains("language-server")
         || a.contains("languageserver")
@@ -261,9 +278,14 @@ pub fn units() -> Vec<Unit> {
         }
         let (key, kind, hint) = match root {
             Some(r) => (r, Kind::Movable, String::new()),
-            None => match is_helper(&p.args) {
-                Some(h) => (p.pid, Kind::Restartable, h.to_string()),
-                None => (p.pid, Kind::Local, String::new()),
+            None => match (build_daemon(&p.args), is_helper(&p.args)) {
+                (Some(_), _) => (
+                    p.pid,
+                    Kind::Stoppable,
+                    "Build daemon kept alive between builds. Safe to stop: the next build starts a fresh one.".to_string(),
+                ),
+                (None, Some(h)) => (p.pid, Kind::Restartable, h.to_string()),
+                _ => (p.pid, Kind::Local, String::new()),
             },
         };
         let e = groups.entry(key).or_insert((kind, 0, 0, hint));
@@ -311,6 +333,10 @@ pub fn units() -> Vec<Unit> {
             Kind::Local if args.contains(".app/") => (name, "App: has to stay on this Mac.".into()),
             Kind::Local => (name, "Has to stay on this Mac.".into()),
             Kind::Restartable => (name, hint),
+            Kind::Stoppable => (
+                build_daemon(&args).unwrap_or("Build daemon").to_string(),
+                hint,
+            ),
         };
         units.push(Unit {
             pid,
@@ -489,6 +515,21 @@ pub fn execute_move(plan: &MovePlan) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_daemons_are_recognised() {
+        assert_eq!(
+            build_daemon("/usr/bin/java -Xmx2g -cp gradle-launcher.jar org.gradle.launcher.daemon.bootstrap.GradleDaemon 8.10"),
+            Some("Gradle daemon")
+        );
+        assert_eq!(
+            build_daemon(
+                "java -cp kotlin-daemon.jar org.jetbrains.kotlin.daemon.KotlinCompileDaemon"
+            ),
+            Some("Kotlin compile daemon")
+        );
+        assert_eq!(build_daemon("java -jar myserver.jar"), None);
+    }
 
     #[test]
     fn top_memory_units_parse() {
@@ -683,4 +724,18 @@ impl Growth {
         out.sort_by(|a, b| b.1.total_cmp(&a.1));
         out
     }
+}
+
+/// Stop an idle build daemon (SIGTERM). Refuses anything else.
+pub fn stop_daemon(pid: u32) -> Result<String> {
+    let args = args_of(pid);
+    if args.is_empty() {
+        bail!("that process has already exited");
+    }
+    let name = build_daemon(&args).context("only build daemons can be stopped from here")?;
+    // SAFETY: plain syscall.
+    if unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) } != 0 {
+        bail!("couldn't stop pid {pid}");
+    }
+    Ok(name.to_string())
 }

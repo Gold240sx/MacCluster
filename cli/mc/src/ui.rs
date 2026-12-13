@@ -155,6 +155,20 @@ pub async fn ui(home: &Path, args: UiArgs) -> Result<i32> {
                             _ => "not allowed".to_string(),
                         };
                         ("application/json", serde_json::json!({ "message": msg }).to_string())
+                    } else if method == "POST" && path.starts_with("/api/stop") {
+                        let pid = path.split("pid=").nth(1).and_then(|p| p.split('&').next()).and_then(|p| p.parse::<u32>().ok());
+                        let msg = match (authed, pid) {
+                            (true, Some(pid)) => match tokio::task::spawn_blocking(move || crate::procs::stop_daemon(pid)).await {
+                                Ok(Ok(name)) => {
+                                    state.lock().unwrap().units.retain(|u| u.pid != pid);
+                                    format!("Stopped {name}")
+                                }
+                                Ok(Err(e)) => format!("Couldn't stop: {e:#}"),
+                                Err(e) => format!("Couldn't stop: {e}"),
+                            },
+                            _ => "not allowed".to_string(),
+                        };
+                        ("application/json", serde_json::json!({ "message": msg }).to_string())
                     } else if path.starts_with("/api") {
                         let snap = state.lock().unwrap().clone();
                         ("application/json", serde_json::to_string(&snap).unwrap_or_default())
