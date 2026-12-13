@@ -300,6 +300,25 @@ pub async fn auto(home: &Path, tool: String, args: Vec<String>) -> Result<i32> {
             return exec_local(&tool, &args);
         }
     };
+    // Xcode and SwiftPM builds depend on the worker's CPU and toolchain:
+    // check it can really run this, and run here with a reason if not.
+    if matches!(tool.as_str(), "xcodebuild" | "swift") {
+        let on = Some(worker.clone());
+        let info = match tokio::time::timeout(Duration::from_secs(10), crate::open_paired(home, on))
+            .await
+        {
+            Ok(Ok(w)) => w.session.server.clone(),
+            _ => {
+                eprintln!("mc: running here: couldn't reach {worker} to check its Xcode");
+                return exec_local(&tool, &args);
+            }
+        };
+        let local = mc_core::local_machine("here");
+        if let Some(reason) = preflight(&tool, &args, &cwd, &local, &info) {
+            eprintln!("mc: running here: {reason}");
+            return exec_local(&tool, &args);
+        }
+    }
     let mut env = vec!["MC_LOCAL=1".to_string(), "FORCE_COLOR=1".into()];
     let (command, shown) = if PACKAGE_MANAGERS.contains(&tool.as_str()) {
         let install = match tool.as_str() {
@@ -366,6 +385,74 @@ pub async fn auto(home: &Path, tool: String, args: Vec<String>) -> Result<i32> {
         Err(e) if moving => move_failed(&tool, &args, &format!("{e:#}")),
         other => other,
     }
+}
+
+/// Why `tool args` can't run on `worker`, or None if it can.
+pub fn preflight(
+    tool: &str,
+    args: &[String],
+    cwd: &Path,
+    local: &mc_protocol::MachineInfo,
+    worker: &mc_protocol::MachineInfo,
+) -> Option<String> {
+    let major = |v: &Option<String>| -> Option<String> {
+        v.as_deref()?
+            .split('.')
+            .next()
+            .map(|s| s.trim().to_string())
+    };
+    if worker.xcode.is_none() {
+        return Some(format!(
+            "{} has no Xcode selected (sudo xcode-select -s /Applications/Xcode.app/Contents/Developer)",
+            worker.name
+        ));
+    }
+    if local.xcode.is_some() && major(&local.xcode) != major(&worker.xcode) {
+        return Some(format!(
+            "{} has Xcode {}, this Mac has Xcode {}: results could differ",
+            worker.name,
+            worker.xcode.as_deref().unwrap_or("?"),
+            local.xcode.as_deref().unwrap_or("?")
+        ));
+    }
+    if worker.arch == mc_protocol::Arch::X86_64 {
+        // A Swift package only uses what's inside it; an Xcode project can
+        // reach anything in the repository.
+        let root = if tool == "swift" {
+            cwd.to_path_buf()
+        } else {
+            dev::find_root(cwd)
+        };
+        let simulator = tool == "xcodebuild"
+            && args.iter().any(|a| {
+                a.contains("iOS Simulator")
+                    || a.contains("tvOS Simulator")
+                    || a.contains("watchOS Simulator")
+                    || a.contains("visionOS Simulator")
+            });
+        let on_device = tool == "xcodebuild"
+            && args
+                .iter()
+                .any(|a| a.starts_with("platform=iOS") && !a.contains("Simulator"));
+        if on_device {
+            return Some(
+                "tests on a connected iPhone need the iPhone plugged into this Mac".into(),
+            );
+        }
+        let blockers = dev::frameworks_without_x86(&root, simulator);
+        if let Some(first) = blockers.first() {
+            return Some(format!(
+                "{} is an Intel Mac and {first}{} has no Intel build",
+                worker.name,
+                if blockers.len() > 1 {
+                    format!(" (+{} more)", blockers.len() - 1)
+                } else {
+                    String::new()
+                }
+            ));
+        }
+    }
+    None
 }
 
 /// `xcodebuild test` on a worker, made reliable for a Mac that isn't the
@@ -532,6 +619,76 @@ mod tests {
             &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
             d.path(),
         )
+    }
+
+    #[test]
+    fn preflight_keeps_incompatible_jobs_local() {
+        let m = |arch, xcode: Option<&str>| mc_protocol::MachineInfo {
+            name: "w".into(),
+            arch,
+            cpu_cores: 6,
+            memory_bytes: 1,
+            macos: None,
+            xcode: xcode.map(String::from),
+        };
+        use mc_protocol::Arch::*;
+        let d = tempfile::tempdir().unwrap();
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let local = m(Aarch64, Some("26.3 (17C529)"));
+        // Fine: same Xcode, nothing arm64-only.
+        assert_eq!(
+            preflight(
+                "swift",
+                &a(&["test"]),
+                d.path(),
+                &local,
+                &m(X86_64, Some("26.3 (17C529)"))
+            ),
+            None
+        );
+        // No Xcode on the worker.
+        assert!(
+            preflight("swift", &a(&["test"]), d.path(), &local, &m(X86_64, None))
+                .unwrap()
+                .contains("no Xcode")
+        );
+        // Different major Xcode.
+        assert!(preflight(
+            "swift",
+            &a(&["test"]),
+            d.path(),
+            &local,
+            &m(X86_64, Some("16.4 (16F6)"))
+        )
+        .unwrap()
+        .contains("could differ"));
+        // arm64-only framework on an Intel worker.
+        let fw = d.path().join("Vendor/K.xcframework");
+        std::fs::create_dir_all(&fw).unwrap();
+        std::fs::write(
+            fw.join("Info.plist"),
+            "<dict><dict><string>arm64</string><string>macos</string></dict>",
+        )
+        .unwrap();
+        let r = preflight(
+            "xcodebuild",
+            &a(&["test", "-destination", "platform=macOS"]),
+            d.path(),
+            &local,
+            &m(X86_64, Some("26.3")),
+        );
+        assert!(r.unwrap().contains("K.xcframework"));
+        // ...but fine on an Apple silicon worker.
+        assert_eq!(
+            preflight(
+                "xcodebuild",
+                &a(&["test"]),
+                d.path(),
+                &local,
+                &m(Aarch64, Some("26.3"))
+            ),
+            None
+        );
     }
 
     #[test]

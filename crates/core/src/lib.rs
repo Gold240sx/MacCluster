@@ -31,6 +31,38 @@ pub fn local_machine(name: &str) -> MachineInfo {
             .map(|n| n.get() as u32)
             .unwrap_or(1),
         memory_bytes: total_memory().unwrap_or(0),
+        macos: toolchain().0.clone(),
+        xcode: toolchain().1.clone(),
+    }
+}
+
+/// (macOS version, Xcode version), looked up once per process.
+fn toolchain() -> &'static (Option<String>, Option<String>) {
+    static T: std::sync::OnceLock<(Option<String>, Option<String>)> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        if !cfg!(target_os = "macos") {
+            return (None, None);
+        }
+        let macos = run_out("sw_vers", &["-productVersion"]).map(|s| s.trim().to_string());
+        // `xcodebuild -version` fails when only the Command Line Tools are selected.
+        // Ask xcode-select first: on a Mac without developer tools, running
+        // xcodebuild pops up an installer dialog.
+        let dev_dir = run_out("/usr/bin/xcode-select", &["-p"]).unwrap_or_default();
+        let xcode = if dev_dir.contains(".app/") {
+            run_out("/usr/bin/xcodebuild", &["-version"]).and_then(|s| parse_xcode_version(&s))
+        } else {
+            None
+        };
+        (macos, xcode)
+    })
+}
+
+/// "Xcode 26.3\nBuild version 17C529" -> "26.3 (17C529)".
+pub fn parse_xcode_version(out: &str) -> Option<String> {
+    let ver = out.lines().find_map(|l| l.strip_prefix("Xcode "))?.trim();
+    match out.lines().find_map(|l| l.strip_prefix("Build version ")) {
+        Some(b) => Some(format!("{ver} ({})", b.trim())),
+        None => Some(ver.to_string()),
     }
 }
 
@@ -248,6 +280,15 @@ mod tests {
         let _ = child.wait();
         assert!(count >= 3, "found {count} processes");
         assert!(rss > 0);
+    }
+
+    #[test]
+    fn xcode_version_parses() {
+        assert_eq!(
+            super::parse_xcode_version("Xcode 26.3\nBuild version 17C529\n").as_deref(),
+            Some("26.3 (17C529)")
+        );
+        assert_eq!(super::parse_xcode_version("xcode-select: error"), None);
     }
 
     #[test]

@@ -344,3 +344,32 @@ beat the M1 Pro, because the M1 Pro was out of memory and swapping.
 ➡️ Product: show each worker's architecture next to its name, and warn
 before routing a Mac build that can't link there. Apple silicon workers
 avoid this entirely.
+
+## 22. First Swift test run on the worker: Y00tubeKit
+
+`cd Packages/Y00tubeKit && mc dev --no-watch -- swift test` on the iMac:
+**55/55 tests in 9 suites passed**, build 155 s (cold). Pure SwiftPM
+packages are arch-neutral and run fine on the Intel worker.
+
+## 23. Worker capability preflight
+
+Michael's concern: an Intel worker can't run arm64-only binaries (no
+emulation in that direction), Xcode versions can differ, and results might
+not match Apple silicon.
+Built:
+- Every agent reports its CPU (Intel x86_64 / Apple silicon arm64), macOS
+  version and selected Xcode in the Hello (`MachineInfo.macos/xcode`).
+  Xcode is read only if `xcode-select` points into an .app, to avoid the
+  "install developer tools" popup.
+- Before routing `xcodebuild` or `swift` (shims / `mc auto`), mc checks:
+  worker has Xcode selected; same Xcode **major** version as this Mac; on an
+  Intel worker, no `.xcframework` without an x86_64 slice for the target
+  (macOS, or iOS Simulator for simulator destinations; a Swift package scans
+  only its own folder); tests on a physical iPhone stay local.
+  On a mismatch it runs **here** with one line, e.g.
+  `mc: running here: Michaels-iMac is an Intel Mac and Vendor/Tailscale/TailscaleKit.xcframework has no Intel build`.
+- JS jobs (pnpm/npm/yarn/bun) and clean SwiftPM tests go to the worker as before.
+- Every run is labelled with the machine that ran it:
+  `mc: ran on Michaels-iMac (Intel x86_64, macOS 15.6, Xcode 26.3 (17C529)), snapshot …, exit 0`.
+➡️ Product: show each worker's capabilities in the app, and explain the
+routing decision on every job. Apple silicon workers remove most limits.

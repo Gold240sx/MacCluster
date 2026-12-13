@@ -33,6 +33,30 @@ pub struct MachineInfo {
     pub arch: Arch,
     pub cpu_cores: u32,
     pub memory_bytes: u64,
+    /// macOS version, e.g. "15.6".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macos: Option<String>,
+    /// Selected Xcode, e.g. "26.3 (17C529)"; None without full Xcode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xcode: Option<String>,
+}
+
+impl MachineInfo {
+    /// "Intel x86_64, macOS 15.6, Xcode 26.3 (17C529)".
+    pub fn describe(&self) -> String {
+        let mut s = match self.arch {
+            Arch::X86_64 => "Intel x86_64".to_string(),
+            Arch::Aarch64 => "Apple silicon arm64".to_string(),
+        };
+        if let Some(m) = &self.macos {
+            s += &format!(", macOS {m}");
+        }
+        match &self.xcode {
+            Some(x) => s += &format!(", Xcode {x}"),
+            None => s += ", no Xcode",
+        }
+        s
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -73,6 +73,7 @@ pub async fn dev(home: &Path, args: DevArgs) -> Result<i32> {
         me,
     } = open_paired(home, args.on.clone()).await?;
     let worker_name = session.server.name.clone();
+    let worker_desc = session.server.describe();
     // An Intel worker can't link Apple-silicon-only frameworks: say so up
     // front instead of after a long build.
     let cmdline = args.command.join(" ");
@@ -163,7 +164,7 @@ pub async fn dev(home: &Path, args: DevArgs) -> Result<i32> {
         );
     };
     eprintln!(
-        "mc: {worker_name} has exactly this Mac's files: snapshot {}{}",
+        "mc: {worker_name} ({worker_desc}) has exactly this Mac's files: snapshot {}{}",
         &snapshot[..12.min(snapshot.len())],
         git_label(filter.lock().unwrap().root())
     );
@@ -242,6 +243,11 @@ pub async fn dev(home: &Path, args: DevArgs) -> Result<i32> {
                 },
                 Some(Ok(Some(Message::Exit { code, .. }))) => {
                     if args.no_watch {
+                        eprintln!(
+                            "mc: ran on {worker_name} ({worker_desc}), snapshot {}, exit {}",
+                            &snapshot[..12.min(snapshot.len())],
+                            code.map(|c| c.to_string()).unwrap_or_else(|| "signal".into())
+                        );
                         report_changes_since(&filter, &cache, &snapshot).await;
                     }
                     return Ok(if cancelled { 130 } else { code.unwrap_or(1) });
@@ -686,7 +692,7 @@ fn parse_port(p: &str) -> Result<(u16, u16)> {
 }
 
 /// The enclosing git repository, or the current folder.
-fn find_root(here: &Path) -> PathBuf {
+pub(crate) fn find_root(here: &Path) -> PathBuf {
     here.ancestors()
         .find(|d| d.join(".git").exists())
         .unwrap_or(here)
@@ -753,7 +759,13 @@ async fn local_listener(port: u16) -> Option<String> {
 
 /// `.xcframework`s under `root` whose macOS slice lacks x86_64.
 pub(crate) fn arm64_only_frameworks(root: &Path) -> Vec<String> {
-    fn walk(dir: &Path, root: &Path, depth: u32, out: &mut Vec<String>) {
+    frameworks_without_x86(root, false)
+}
+
+/// `.xcframework`s under `root` with no x86_64 slice for the macOS (or,
+/// with `simulator`, the iOS Simulator) platform.
+pub(crate) fn frameworks_without_x86(root: &Path, simulator: bool) -> Vec<String> {
+    fn walk(dir: &Path, root: &Path, depth: u32, sim: bool, out: &mut Vec<String>) {
         if depth > 8 {
             return;
         }
@@ -771,36 +783,44 @@ pub(crate) fn arm64_only_frameworks(root: &Path) -> Vec<String> {
             }
             if name.ends_with(".xcframework") {
                 if let Ok(plist) = std::fs::read_to_string(p.join("Info.plist")) {
-                    if macos_lacks_x86(&plist) {
+                    if lacks_x86(&plist, sim) {
                         out.push(p.strip_prefix(root).unwrap_or(&p).display().to_string());
                     }
                 }
                 continue;
             }
-            walk(&p, root, depth + 1, out);
+            walk(&p, root, depth + 1, sim, out);
         }
     }
     let mut out = Vec::new();
-    walk(root, root, 0, &mut out);
+    walk(root, root, 0, simulator, &mut out);
     out.sort();
     out
 }
 
 /// True if the XML Info.plist of an xcframework has macOS libraries and
 /// none of them include x86_64 (Mac Catalyst slices don't count).
+#[cfg(test)]
 fn macos_lacks_x86(plist: &str) -> bool {
-    let mut has_macos = false;
+    lacks_x86(plist, false)
+}
+
+fn lacks_x86(plist: &str, simulator: bool) -> bool {
+    let mut has_platform = false;
     for lib in plist.split("<dict>").skip(1) {
-        let mac =
-            lib.contains("<string>macos</string>") && !lib.contains("SupportedPlatformVariant");
-        if mac {
-            has_macos = true;
+        let matches = if simulator {
+            lib.contains("<string>ios</string>") && lib.contains("<string>simulator</string>")
+        } else {
+            lib.contains("<string>macos</string>") && !lib.contains("SupportedPlatformVariant")
+        };
+        if matches {
+            has_platform = true;
             if lib.contains("<string>x86_64</string>") {
                 return false;
             }
         }
     }
-    has_macos
+    has_platform
 }
 
 /// Folders (two levels deep) holding the most bytes among `paths`.
@@ -839,6 +859,11 @@ mod tests {
         assert!(super::macos_lacks_x86(arm));
         assert!(!super::macos_lacks_x86(&fat));
         assert!(!super::macos_lacks_x86(&ios_only));
+        let sim = arm.replace(
+            "<string>macos</string>",
+            "<string>ios</string><key>SupportedPlatformVariant</key><string>simulator</string>",
+        );
+        assert!(super::lacks_x86(&sim, true));
     }
 
     #[test]
