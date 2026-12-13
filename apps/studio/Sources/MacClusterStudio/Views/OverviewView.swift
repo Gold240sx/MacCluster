@@ -13,7 +13,8 @@ struct OverviewView: View {
             VStack(alignment: .leading, spacing: 16) {
                 header(s)
                 if let e = s.error, w == nil {
-                    Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.callout)
+                    Label(e.contains("no paired") ? "No worker paired yet. Pair one in Macs & Pairing." : e,
+                          systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.callout)
                         .textSelection(.enabled)
                 }
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {
@@ -86,8 +87,8 @@ struct CompareTable: View {
             Grid(alignment: .trailing, horizontalSpacing: 24, verticalSpacing: 6) {
                 GridRow {
                     Text("").gridColumnAlignment(.leading)
-                    Text(s.localName).bold()
-                    Text(wn).bold()
+                    Text(s.localName).bold().lineLimit(1).truncationMode(.middle).frame(maxWidth: 220, alignment: .trailing)
+                    Text(wn).bold().lineLimit(1)
                     Text("Pool total").bold()
                 }
                 Divider()

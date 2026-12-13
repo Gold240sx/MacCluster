@@ -21,7 +21,7 @@ struct Card<Content: View>: View {
         VStack(alignment: .leading, spacing: 10) {
             if let title {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(title).font(.headline)
+                    Text(title).font(.headline).lineLimit(1).truncationMode(.middle)
                     if let subtitle { Text(subtitle).font(.subheadline).foregroundStyle(.secondary) }
                     Spacer()
                 }
