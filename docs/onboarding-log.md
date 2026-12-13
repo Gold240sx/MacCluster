@@ -501,3 +501,17 @@ plainly that purge frees cache, not apps' own memory. Below it, the
 node_modules list from `mc clean scan` shows size and age, locks in-use
 projects, and deletes the selection only after a confirmation.
 ➡️ Product: offer cleanup when memory or disk gets tight, alongside Move.
+
+## 29. `pnpm build` wasn't offered as "can move"
+
+Cause: the process list used an older, narrower rule (only dev/start/test/
+storybook/watch scripts) than auto-routing. Builds, lint, type checks and
+e2e weren't movable mid-run. Both now use the same `auto::classify`, so
+anything the shims would send to the worker can also be moved while it
+runs. A build moved mid-run restarts on the worker (turbo's cache keeps
+that cheap), and its output (`.next`, `dist`) stays on the worker.
+Auto-offloading at launch still needs the shims on PATH: `which pnpm` must
+print `~/.maccluster/shims/pnpm`. If it doesn't: `mc shims install`, then
+open a new terminal tab (Rex Server reads ~/.zshrc like any zsh).
+➡️ Studio should show the shim state, offer to install the shims, and warn
+when a terminal app's shell doesn't see them.

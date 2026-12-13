@@ -204,7 +204,7 @@ fn package_manager_for(dir: &Path) -> &'static str {
 /// `mc auto`, or None if mc can't tell. This decides "can move".
 pub fn move_command(args: &str, cwd: Option<&Path>) -> Option<(String, Vec<String>)> {
     if let Some((t, a)) = package_manager_call(args) {
-        return is_routable(&a).then_some((t, a));
+        return is_routable(&t, &a, cwd).then_some((t, a));
     }
     let (bin, rest) = bin_call(args)?;
     let pm = cwd.map(package_manager_for).unwrap_or("npm");
@@ -402,7 +402,7 @@ pub fn units() -> Vec<Unit> {
     // manager call or dev-like process (stops at shells and terminals).
     let movable_root = |p: &Proc| -> Option<u32> {
         if !(is_dev_like(&p.args)
-            || package_manager_call(&p.args).is_some_and(|(_, a)| is_routable(&a)))
+            || package_manager_call(&p.args).is_some_and(|(t, a)| is_routable(&t, &a, None)))
         {
             return None;
         }
@@ -594,19 +594,10 @@ pub fn units() -> Vec<Unit> {
 }
 
 /// Package-manager commands worth moving (same rules as auto-routing).
-fn is_routable(args: &[String]) -> bool {
-    let a: Vec<&str> = args.iter().map(String::as_str).collect();
-    let script = match a.as_slice() {
-        ["run" | "run-script", s, ..] => *s,
-        [s, ..] => *s,
-        [] => return false,
-    };
-    let s = script.to_ascii_lowercase();
-    s.starts_with("dev")
-        || s == "start"
-        || s.starts_with("test")
-        || s.starts_with("storybook")
-        || s.starts_with("watch")
+/// Would auto-routing send `tool args` to the worker? (Same rules as the
+/// shims: dev servers, tests, builds, lint, type checks.)
+fn is_routable(tool: &str, args: &[String], cwd: Option<&Path>) -> bool {
+    crate::auto::classify(tool, args, cwd.unwrap_or(Path::new("."))) != crate::auto::Route::Local
 }
 
 fn cwd_of(pid: u32) -> Option<PathBuf> {
@@ -949,8 +940,9 @@ mod tests {
             Some(("npm".into(), vec!["run".into(), "test".into()]))
         );
         assert!(package_manager_call("/Applications/Cursor.app/Contents/MacOS/Cursor").is_none());
-        assert!(is_routable(&["dev".into()]));
-        assert!(!is_routable(&["install".into()]));
+        assert!(is_routable("pnpm", &["dev".into()], None));
+        assert!(is_routable("pnpm", &["build".into()], None));
+        assert!(!is_routable("pnpm", &["install".into()], None));
     }
 
     #[test]
