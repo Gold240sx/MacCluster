@@ -42,10 +42,67 @@ struct Snapshot {
     last_move: Option<String>,
     /// Last lines of the moved job's log (sync progress, errors).
     move_tail: Vec<String>,
+    /// Stage and percent of the current move, read from its log.
+    move_progress: Option<MoveProgress>,
     #[serde(skip)]
     move_log: Option<std::path::PathBuf>,
     worker: Option<WorkerView>,
     error: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+struct MoveProgress {
+    /// scanning, sending, installing, running, failed
+    stage: String,
+    /// 0-100 while sending; None when unknown.
+    percent: Option<u8>,
+    /// The log line it came from.
+    detail: String,
+}
+
+/// Where a move is, from the last lines of its log.
+fn move_progress(tail: &[String]) -> Option<MoveProgress> {
+    let p = |stage: &str, percent: Option<u8>, line: &str| {
+        Some(MoveProgress {
+            stage: stage.into(),
+            percent,
+            detail: line.trim_start_matches("mc: ").to_string(),
+        })
+    };
+    for line in tail.iter().rev() {
+        let l = line.as_str();
+        if l.contains("MOVE FAILED") || l.starts_with("Error:") {
+            return p("failed", None, l);
+        }
+        if l.contains("dependencies ready") || l.starts_with("mc: http://localhost") {
+            return p("running", Some(100), l);
+        }
+        if l.contains("checking dependencies") {
+            return p("installing", Some(100), l);
+        }
+        if l.contains("has exactly this Mac's files") || l.contains(" in sync; sent") {
+            return p("starting", Some(100), l);
+        }
+        if l.starts_with("mc: sent ") {
+            let pct = l
+                .split('(')
+                .nth(1)
+                .and_then(|x| x.split('%').next())
+                .and_then(|x| x.parse().ok());
+            return p("sending", pct, l);
+        }
+        if l.starts_with("mc: sending ") {
+            return p("sending", Some(0), l);
+        }
+        if l.starts_with("mc: scanning") || l.starts_with("mc: syncing") {
+            return p("scanning", None, l);
+        }
+        if l.starts_with("mc: running `") {
+            return p("connecting", None, l);
+        }
+    }
+    // Lines from the job itself mean it's running.
+    tail.last().and_then(|l| p("running", Some(100), l))
 }
 
 #[derive(Serialize, Clone)]
@@ -81,7 +138,10 @@ pub async fn ui(home: &Path, args: UiArgs) -> Result<i32> {
             }
             let log = st.lock().unwrap().move_log.clone();
             if let Some(log) = log {
-                st.lock().unwrap().move_tail = log_tail(&log, 6);
+                let tail = log_tail(&log, 6);
+                let mut g = st.lock().unwrap();
+                g.move_progress = move_progress(&tail);
+                g.move_tail = tail;
             }
             // smartctl once a minute; swap and uptime every pass.
             let swapped_out = st.lock().unwrap().local.swapped_out;
@@ -218,6 +278,11 @@ async fn start_move(pid: u32, state: Arc<Mutex<Snapshot>>) -> String {
         g.last_move = Some(msg.clone());
         g.move_log = Some(plan.log.clone());
         g.move_tail.clear();
+        g.move_progress = Some(MoveProgress {
+            stage: "stopping".into(),
+            percent: None,
+            detail: "Stopping the local copy".into(),
+        });
     }
     match tokio::task::spawn_blocking(move || crate::procs::execute_move(&plan)).await {
         Ok(Ok(())) => msg,
@@ -308,4 +373,32 @@ fn log_tail(path: &Path, n: usize) -> Vec<String> {
         .filter(|l| !l.is_empty())
         .collect();
     lines[lines.len().saturating_sub(n)..].to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn move_progress_reads_the_log() {
+        let t = |v: &[&str]| move_progress(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            t(&["mc: scanning... 10 files (1 MB)"]).unwrap().stage,
+            "scanning"
+        );
+        let s = t(&[
+            "mc: sending 3 changed files (2 GB) to x",
+            "mc: sent 1.0 GB of 2.0 GB (50%), 200 MB/s, about 5s left",
+        ])
+        .unwrap();
+        assert_eq!((s.stage.as_str(), s.percent), ("sending", Some(50)));
+        assert_eq!(t(&["mc: MOVE FAILED: nope"]).unwrap().stage, "failed");
+        assert_eq!(
+            t(&["mc: http://localhost:3000 -> x:3000", "ready in 2s"])
+                .unwrap()
+                .stage,
+            "running"
+        );
+        assert!(t(&[]).is_none());
+    }
 }

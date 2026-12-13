@@ -211,6 +211,110 @@ fn short_name(args: &str) -> String {
     first.rsplit('/').next().unwrap_or(first).to_string()
 }
 
+/// A readable name for runtimes that all look alike in Activity Monitor
+/// (node, java, python...). `project` is the folder it runs in, if known.
+pub fn friendly_name(args: &str, project: Option<&str>) -> Option<String> {
+    let a = args.to_ascii_lowercase();
+    let first = args.split_whitespace().next().unwrap_or("");
+    let base = first
+        .rsplit('/')
+        .next()
+        .unwrap_or(first)
+        .to_ascii_lowercase();
+    if !matches!(
+        base.as_str(),
+        "node" | "java" | "bun" | "deno" | "python" | "python3" | "ruby" | "npx" | "tsx"
+    ) && !base.starts_with("python")
+    {
+        return None;
+    }
+    let with = |what: &str| match project {
+        Some(p) if !p.is_empty() => format!("{what} – {p}"),
+        _ => what.to_string(),
+    };
+    if let Some(d) = build_daemon(args) {
+        return Some(d.to_string());
+    }
+    if a.contains("next dev") || a.contains("next-server") || a.contains("next/dist/server") {
+        return Some(with("next dev"));
+    }
+    for (needle, what) in [
+        ("vite", "vite dev server"),
+        ("astro", "astro dev"),
+        ("storybook", "Storybook"),
+        ("vitest", "vitest"),
+        ("jest", "jest"),
+        ("playwright", "Playwright"),
+        ("turbo", "turbo"),
+        ("convex dev", "convex dev"),
+    ] {
+        if a.contains(needle) {
+            return Some(with(what));
+        }
+    }
+    // MCP servers: name them after their package.
+    if let Some(tok) = args.split_whitespace().find(|w| {
+        let w = w.to_ascii_lowercase();
+        !w.starts_with("--") && w.contains("mcp")
+    }) {
+        let t = tok.trim_end_matches('/');
+        let t = t
+            .rsplit("node_modules/")
+            .next()
+            .unwrap_or(t)
+            .trim_end_matches("/dist/index.js")
+            .trim_end_matches("/index.js");
+        // Keep "@scope/name" together; otherwise the last path part.
+        let t = match t.strip_prefix('@') {
+            Some(scoped) => scoped.splitn(3, '/').take(2).collect::<Vec<_>>().join("/"),
+            None => t.rsplit('/').next().unwrap_or(t).to_string(),
+        };
+        // Drop a trailing @version.
+        let t = t.split('@').next().unwrap_or(&t).to_string();
+        return Some(format!("{t} (MCP server)"));
+    }
+    for (needle, what) in [
+        ("tsserver", "TypeScript language server"),
+        ("eslint", "ESLint server"),
+        ("tailwind", "Tailwind CSS server"),
+        ("prettier", "Prettier"),
+        ("json-language", "JSON language server"),
+        ("css-language", "CSS language server"),
+        ("html-language", "HTML language server"),
+        ("markdown-language", "Markdown language server"),
+        ("pyright", "Python language server"),
+        ("copilot", "Copilot agent"),
+        ("extensionhost", "editor extension host"),
+    ] {
+        if a.contains(needle) {
+            return Some(what.to_string());
+        }
+    }
+    // Fall back to the script being run.
+    let script = args
+        .split_whitespace()
+        .skip(1)
+        .find(|w| !w.starts_with('-'))?;
+    let script = script.rsplit('/').next().unwrap_or(script);
+    Some(format!("{base} {script}"))
+}
+
+/// The app (e.g. "Cursor") that started this process, if any.
+fn parent_app(pid: u32, by_pid: &HashMap<u32, &Proc>) -> Option<String> {
+    let mut cur = by_pid.get(&pid)?.ppid;
+    for _ in 0..30 {
+        let p = by_pid.get(&cur)?;
+        if is_app(&p.args) {
+            return Some(short_name(&p.args).replace(" Helper", ""));
+        }
+        if p.ppid <= 1 {
+            return None;
+        }
+        cur = p.ppid;
+    }
+    None
+}
+
 /// Group processes into units and classify them, biggest first.
 pub fn units() -> Vec<Unit> {
     let procs = processes();
@@ -318,6 +422,21 @@ pub fn units() -> Vec<Unit> {
             }
             app_rows.insert(name.clone(), units.len());
         }
+        // node/java/python all look alike: say what they are and who started them.
+        let name = if is_app(&args) {
+            name
+        } else {
+            let project = if kind == Kind::Movable || args.contains("dev") {
+                cwd_of(pid).and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            } else {
+                None
+            };
+            let base = friendly_name(&args, project.as_deref()).unwrap_or(name);
+            match parent_app(pid, &by_pid) {
+                Some(app) => format!("{base} (from {app})"),
+                None => base,
+            }
+        };
         let (name, hint) = match kind {
             Kind::Movable => (
                 package_manager_call(&args)
@@ -515,6 +634,26 @@ pub fn execute_move(plan: &MovePlan) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtimes_get_readable_names() {
+        let n = |a: &str| friendly_name(a, Some("web"));
+        assert_eq!(
+            n("node /x/node_modules/.bin/next dev").as_deref(),
+            Some("next dev – web")
+        );
+        assert_eq!(
+            n("node /Users/m/.npm/_npx/1/node_modules/@convex-dev/mcp-server/dist/index.js")
+                .as_deref(),
+            Some("convex-dev/mcp-server (MCP server)")
+        );
+        assert_eq!(
+            n("node /Applications/Cursor.app/x/tsserver.js --serverMode").as_deref(),
+            Some("TypeScript language server")
+        );
+        assert_eq!(n("/bin/zsh -l"), None);
+        assert_eq!(n("node server.js").as_deref(), Some("node server.js"));
+    }
 
     #[test]
     fn build_daemons_are_recognised() {

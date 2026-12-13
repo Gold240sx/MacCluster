@@ -273,3 +273,32 @@ can't catch it, and Android/iOS app builds must produce their output on the
 MacBook anyway.
 ➡️ Later: guard could stop idle build daemons by itself (low CPU for a few
 minutes) before pausing anything.
+
+## 19. First real remote build and test runs
+
+- `pnpm build` (turbo, 19 packages) for Business_In_A_Box ran on the iMac:
+  11,339 files (735 MB) checked in 0.7 s with nothing to send, snapshot and
+  git state printed. `custom-demo` failed on a missing organizationId (a
+  project issue, not mc).
+- Zude `xcodebuild test` reached the iMac but failed: `xcode-select`
+  pointed at the Command Line Tools. Fix: `sudo xcode-select -s
+  /Applications/Xcode.app/Contents/Developer && sudo xcodebuild -runFirstLaunch`.
+  `install.sh worker` now warns about this.
+- Michael also started `mc-agent` on the MacBook by mistake. Only the worker
+  runs the agent.
+➡️ Worker setup needs an Xcode check (selected developer dir, first launch,
+simulator runtimes). The client should never offer to run the agent unless
+the Mac is being made a worker.
+
+## 20. Readable process names and a move progress bar (for the Swift app)
+
+The final product is a SwiftUI app. `mc ui` is the interim front end, and the
+logic lives in Rust and is served as JSON (`/api`), so Studio can reuse it.
+- `friendly_name`: node, java and python processes get names such as
+  "next dev – web", "convex-dev/mcp-server (MCP server)", "TypeScript language
+  server", "Gradle daemon", plus "(from Cursor)" when an app started them.
+- `move_progress`: the stage (stopping, connecting, scanning, sending,
+  starting, installing, running, failed) and percent come from the move's
+  log. They show in a sticky footer bar so a move never looks stuck.
+➡️ SwiftUI port: the same fields drive a bottom progress strip and the
+process list.

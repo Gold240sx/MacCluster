@@ -30,6 +30,20 @@ if [ "${1:-}" = "worker" ]; then
   fi
   echo "Installed mc-agent -> $AGENT"
 
+  # Xcode check: test runs from other Macs need full Xcode selected, not
+  # just the Command Line Tools.
+  DEV_DIR=$(xcode-select -p 2>/dev/null || true)
+  if [ -d /Applications/Xcode.app ]; then
+    case "$DEV_DIR" in
+      *CommandLineTools*)
+        echo "Note: Xcode is installed but the Command Line Tools are selected, so xcodebuild tests can't run here. Fix with:" >&2
+        echo "  sudo xcode-select -s /Applications/Xcode.app/Contents/Developer && sudo xcodebuild -runFirstLaunch" >&2
+        ;;
+    esac
+  else
+    echo "Note: Xcode isn't installed here, so Xcode test runs will fail on this worker (dev servers and Node work fine)." >&2
+  fi
+
   # Run the agent as a login service, so updates restart it and nobody has
   # to keep a terminal open. MC_NO_SERVICE=1 skips this (run mc-agent by hand).
   if [ "${MC_NO_SERVICE:-}" != "1" ]; then

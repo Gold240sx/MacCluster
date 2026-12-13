@@ -277,6 +277,18 @@ async function tick() {
   const ml = document.getElementById('movelog'), mt = s.move_tail || [];
   ml.style.display = mt.length ? '' : 'none';
   ml.textContent = mt.join('\n');
+  const mp = s.move_progress, mb = document.getElementById('movebar');
+  if (mp && mp.stage !== 'running') {
+    const names = { stopping: 'Stopping the local copy', connecting: 'Connecting to the worker', scanning: 'Checking files', sending: 'Copying changed files', starting: 'Starting on the worker', installing: 'Installing dependencies on the worker', failed: 'Move failed' };
+    mb.style.display = '';
+    document.getElementById('movebar-stage').textContent = names[mp.stage] || mp.stage;
+    document.getElementById('movebar-pct').textContent = mp.percent == null ? '' : mp.percent + '%';
+    const fill = document.getElementById('movebar-fill');
+    fill.style.width = (mp.percent == null ? 15 : Math.max(3, mp.percent)) + '%';
+    fill.style.background = mp.stage === 'failed' ? '#d0574f' : '';
+    document.getElementById('movebar-detail').textContent = mp.detail;
+    document.body.style.paddingBottom = '80px';
+  } else { mb.style.display = 'none'; document.body.style.paddingBottom = ''; }
   const pz = s.paused || [], pe = document.getElementById('paused');
   pe.style.display = pz.length ? 'block' : 'none';
   if (pz.length && !pe.querySelector('button:disabled')) pe.innerHTML = `<h2 style="color:var(--wired)">Paused by mc guard to prevent a crash</h2>
@@ -336,5 +348,10 @@ async function tick() {
 }
 tick(); setInterval(tick, 2000); addEventListener('resize', draw);
 </script>
+<div id="movebar" style="display:none;position:fixed;left:0;right:0;bottom:0;padding:10px 18px;background:#11161c;border-top:1px solid #2a323c;font-size:13px;z-index:10">
+  <div style="display:flex;justify-content:space-between;gap:12px"><span id="movebar-stage"></span><span id="movebar-pct" class="sub"></span></div>
+  <div style="height:6px;background:#222a33;border-radius:3px;margin-top:6px;overflow:hidden"><div id="movebar-fill" style="height:100%;width:0;background:var(--remote);transition:width .4s"></div></div>
+  <div id="movebar-detail" class="sub" style="margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div>
+</div>
 </body>
 </html>
