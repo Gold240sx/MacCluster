@@ -72,6 +72,13 @@ enum Command {
     },
     /// Watch memory and move dev servers/tests to the worker before this Mac swaps.
     Guard(guard::GuardArgs),
+    /// Resume a process that mc guard paused (no PID: list them).
+    Resume {
+        pid: Option<u32>,
+        /// Resume everything mc guard paused.
+        #[arg(long)]
+        all: bool,
+    },
     /// Make `pnpm dev`, `npm test`, `yarn build`... run on the worker automatically.
     Shims {
         #[command(subcommand)]
@@ -107,6 +114,32 @@ async fn real_main() -> Result<i32> {
         Command::Dev(args) => dev::dev(&home, args).await,
         Command::Ui(args) => ui::ui(&home, args).await,
         Command::Guard(args) => guard::guard(&home, args).await,
+        Command::Resume { pid, all } => {
+            let list = procs::paused_list();
+            let targets: Vec<u32> = match (pid, all) {
+                (Some(p), _) => vec![p],
+                (None, true) => list.iter().map(|p| p.pid).collect(),
+                (None, false) => {
+                    if list.is_empty() {
+                        println!("Nothing is paused.");
+                    }
+                    for p in &list {
+                        println!(
+                            "{:>7}  {}  ({})  resume with: mc resume {}",
+                            p.pid,
+                            p.name,
+                            mc_core::format_gb(p.memory),
+                            p.pid
+                        );
+                    }
+                    return Ok(0);
+                }
+            };
+            for p in targets {
+                println!("Resumed {}", procs::resume(p)?);
+            }
+            Ok(0)
+        }
         Command::Auto { tool, args } => auto::auto(&home, tool, args).await,
         Command::Shims {
             action: ShimAction::Install,

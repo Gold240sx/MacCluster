@@ -343,8 +343,9 @@ impl Jobs {
     }
 
     fn snapshot(&self) -> Vec<mc_protocol::JobStats> {
-        let groups = mc_core::group_memory();
         let jobs = self.0.lock().unwrap();
+        let leaders: Vec<u32> = jobs.values().filter_map(|j| j.pgid).collect();
+        let groups = mc_core::job_memory(&leaders);
         let mut v: Vec<_> = jobs
             .iter()
             .map(|(id, j)| {

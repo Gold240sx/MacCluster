@@ -130,3 +130,32 @@ Implementation notes for the product:
 - Repeat syncs of a big repo hash only changed files (size + mtime cache).
 - Moved jobs keep running after the terminal closes; their output goes to
   a log file. The app should show it.
+
+## 8. SSD wear from swapping
+
+Michael's point: swap on an Apple Silicon MacBook is writes to the soldered
+SSD, so years of swapping shorten the life of the whole machine. `mc ui` now
+shows swap written since boot and, with `brew install smartmontools`, the
+SSD's lifetime data written and percentage used.
+➡️ Onboarding should show this as a reason to set up a worker, and the app
+should show how much swap writing it has saved.
+
+## 9. Crash prevention: pause the runaway
+
+Framing from Michael: compare offloading to a crash and lost work, not to
+local swap. Decision (2026-12-13): guard may **pause** a runaway process near
+the swap cap on its own, but **asks before pausing a GUI app**; one click
+resumes. Tested: a process growing 1.5 GB/min was paused (state T), listed by
+`mc resume`, and resumed with `mc resume --all`.
+➡️ Onboarding should ask for notification permission and explain pause/resume.
+
+## 10. Pool out looked too small
+
+Observed: Pool out showed 671 MB after moving the Business Dash dev server,
+though it had used ~6.4 GB on the MacBook. Causes:
+- A freshly started `next dev` is small. It grows as routes compile, so the
+  MacBook figure was after hours of use (plus compressed and swapped pages).
+- Pool out only counted the job's process group. Now it also follows every
+  descendant, including workers that start their own group.
+➡️ The app should show memory freed on the client alongside pool out, since
+pool out shows only what the job uses *now* on the worker.

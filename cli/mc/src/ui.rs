@@ -36,6 +36,8 @@ struct Snapshot {
     units: Vec<crate::procs::Unit>,
     /// SSD wear from swapping on this Mac.
     wear: crate::wear::Wear,
+    /// Processes mc guard has paused.
+    paused: Vec<crate::procs::Paused>,
     /// Result of the last "Move to worker" request.
     last_move: Option<String>,
     worker: Option<WorkerView>,
@@ -69,6 +71,9 @@ pub async fn ui(home: &Path, args: UiArgs) -> Result<i32> {
         loop {
             if let Ok(u) = tokio::task::spawn_blocking(crate::procs::units).await {
                 st.lock().unwrap().units = u;
+            }
+            if let Ok(p) = tokio::task::spawn_blocking(crate::procs::paused_list).await {
+                st.lock().unwrap().paused = p;
             }
             // smartctl once a minute; swap and uptime every pass.
             let swapped_out = st.lock().unwrap().local.swapped_out;
@@ -126,6 +131,20 @@ pub async fn ui(home: &Path, args: UiArgs) -> Result<i32> {
                             (false, _) => "not allowed".to_string(),
                             (true, None) => "missing pid".to_string(),
                             (true, Some(pid)) => start_move(pid, state.clone()).await,
+                        };
+                        ("application/json", serde_json::json!({ "message": msg }).to_string())
+                    } else if method == "POST" && path.starts_with("/api/resume") {
+                        let pid = path.split("pid=").nth(1).and_then(|p| p.split('&').next()).and_then(|p| p.parse::<u32>().ok());
+                        let msg = match (authed, pid) {
+                            (true, Some(pid)) => match tokio::task::spawn_blocking(move || crate::procs::resume(pid)).await {
+                                Ok(Ok(name)) => {
+                                    state.lock().unwrap().paused.retain(|p| p.pid != pid);
+                                    format!("Resumed {name}")
+                                }
+                                Ok(Err(e)) => format!("Couldn't resume: {e:#}"),
+                                Err(e) => format!("Couldn't resume: {e}"),
+                            },
+                            _ => "not allowed".to_string(),
                         };
                         ("application/json", serde_json::json!({ "message": msg }).to_string())
                     } else if path.starts_with("/api") {

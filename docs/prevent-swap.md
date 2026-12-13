@@ -51,3 +51,24 @@ It checks every 5 seconds. "Tight" means macOS reports under 25% memory
 free (`--min-free`) or swap traffic above 8 MB/s (`--swap-rate`) on two
 checks in a row. It then moves or names the biggest movable job, or names
 the biggest thing using memory if nothing can move.
+
+### Critical tier: pause the runaway before macOS kills apps
+
+macOS can't grow swap past a cap tied to RAM. Near that cap it shows "Your
+system has run out of application memory" and starts killing apps, and that
+is when work gets lost. Guard treats these as **critical**: under 12% free
+(`--critical-free`), swap at 90% of the cap (`--swap-cap-gb`, default = RAM),
+or under 5 minutes to the cap at the current growth rate.
+
+When critical, guard finds the process growing fastest (over
+`--runaway-mb-per-min`, default 500 MB/min, measured over about a minute):
+
+- With `--auto` it first moves it to the worker if it's a dev server or test run.
+- Otherwise it **pauses** it (SIGSTOP). It keeps its memory but stops
+  growing, and macOS can page it out calmly instead of killing things.
+- For a GUI app it **asks first** in a dialog. No answer in 45 s means no pause.
+- Resume with the **Resume** button in `mc ui`, `mc resume <pid>` or
+  `mc resume --all`.
+
+If nothing is clearly running away it sends a "Memory critical" notification
+naming the biggest users. `MC_GUARD_DEBUG=1` prints each check.

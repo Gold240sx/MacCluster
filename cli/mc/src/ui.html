@@ -59,6 +59,7 @@
   </header>
 
   <div id="err" class="panel err"></div>
+  <div id="paused" class="panel" style="display:none;margin-bottom:14px;border-color:#5c4a1f"></div>
 
   <section class="hero">
     <div class="panel">
@@ -142,6 +143,11 @@ const dur = s => s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 6
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const TOKEN = '{{TOKEN}}';
 const history = [];
+async function resumeUnit(pid, btn) {
+  btn.disabled = true; btn.textContent = 'Resuming…';
+  const r = await (await fetch('/api/resume?pid=' + pid, { method: 'POST', headers: { 'X-MC-Token': TOKEN } })).json();
+  document.getElementById('movemsg').textContent = r.message;
+}
 async function moveUnit(pid, btn) {
   btn.disabled = true; btn.textContent = 'Moving…';
   try {
@@ -261,6 +267,12 @@ async function tick() {
     `<tr><td>Pool in <span class="sub">(holding for other Macs)</span></td><td class="num">0 MB</td><td class="num remote">${W ? fmt(pin) : '–'}</td><td class="num"></td></tr>` +
     `<tr><td>Pool out <span class="sub">(held by other Macs)</span></td><td class="num remote">${fmt(off)}</td><td class="num">${W ? '0 MB' : '–'}</td><td class="num"></td></tr>` +
     `<tr><td><b>Own load</b></td><td class="num"><b>${fmt(used(L) + off)}</b></td><td class="num"><b>${W ? fmt(Math.max(0, used(M) - pin)) : '–'}</b></td><td class="num"></td></tr>`;
+
+  const pz = s.paused || [], pe = document.getElementById('paused');
+  pe.style.display = pz.length ? 'block' : 'none';
+  if (pz.length && !pe.querySelector('button:disabled')) pe.innerHTML = `<h2 style="color:var(--wired)">Paused by mc guard to prevent a crash</h2>
+    <div class="sub">Frozen with their memory intact. Save work elsewhere or free memory, then resume.</div>
+    <table>${pz.map(p => `<tr><td>${esc(p.name)}</td><td class="num">${fmt(p.memory)}</td><td class="num"><button class="move" onclick="resumeUnit(${p.pid}, this)">Resume</button></td></tr>`).join('')}</table>`;
 
   const wr = s.wear || {};
   if (L.swapped_out) {

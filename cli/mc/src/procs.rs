@@ -274,6 +274,10 @@ pub fn units() -> Vec<Unit> {
     // Fold local helper processes of one app (e.g. "Cursor Helper") into one row.
     let mut units: Vec<Unit> = Vec::new();
     let mut app_rows: HashMap<String, usize> = HashMap::new();
+    // Lowest pid first, so an app's main process (started first) leads its
+    // row and the row's pid stays the same between samples.
+    let mut groups: Vec<_> = groups.into_iter().collect();
+    groups.sort_by_key(|(pid, _)| *pid);
     for (pid, (kind, mem, n, hint)) in groups {
         let args = by_pid.get(&pid).map(|p| p.args.clone()).unwrap_or_default();
         let name = short_name(&args)
@@ -282,7 +286,9 @@ pub fn units() -> Vec<Unit> {
             .next()
             .unwrap_or("")
             .to_string();
-        if kind == Kind::Local {
+        // Only apps are folded; separate command-line processes stay separate
+        // so a single runaway can be found and paused.
+        if kind == Kind::Local && is_app(&args) {
             if let Some(&i) = app_rows.get(&name) {
                 units[i].memory += mem;
                 units[i].processes += n;
@@ -521,5 +527,159 @@ mod tests {
     fn lists_units_on_this_machine() {
         let u = units();
         assert!(!u.is_empty());
+    }
+}
+
+// ---- Pausing runaway processes ------------------------------------------
+
+/// Never paused: the system, the UI and MacCluster itself.
+const PROTECTED: &[&str] = &[
+    "kernel_task",
+    "launchd",
+    "WindowServer",
+    "loginwindow",
+    "Finder",
+    "Dock",
+    "SystemUIServer",
+    "ControlCenter",
+    "mc",
+    "mc-agent",
+    "Terminal",
+    "iTerm2",
+    "Rex",
+    "Rex Server",
+    "sshd",
+    "coreaudiod",
+];
+
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq)]
+pub struct Paused {
+    pub pid: u32,
+    pub name: String,
+    pub pids: Vec<u32>,
+    pub memory: u64,
+    pub at: u64,
+}
+
+fn paused_file() -> PathBuf {
+    mc_security::default_home().join("paused.json")
+}
+
+pub fn paused_list() -> Vec<Paused> {
+    let list: Vec<Paused> = std::fs::read(paused_file())
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    // Drop entries whose process has gone.
+    list.into_iter()
+        .filter(|p| unsafe { libc::kill(p.pid as libc::pid_t, 0) } == 0)
+        .collect()
+}
+
+fn save_paused(list: &[Paused]) -> Result<()> {
+    let f = paused_file();
+    if let Some(d) = f.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::write(f, serde_json::to_vec_pretty(list)?)?;
+    Ok(())
+}
+
+pub fn is_app(args: &str) -> bool {
+    args.contains(".app/Contents/MacOS/")
+}
+
+pub fn args_of(pid: u32) -> String {
+    out("ps", &["-ww", "-o", "args=", "-p", &pid.to_string()])
+        .trim()
+        .to_string()
+}
+
+fn protected(pid: u32, args: &str) -> bool {
+    let name = short_name(args);
+    pid < 100
+        || pid == std::process::id()
+        || PROTECTED
+            .iter()
+            .any(|p| name == *p || name.starts_with(&format!("{p} ")))
+}
+
+/// Freeze a process and its children. Memory is kept, nothing is lost;
+/// [`resume`] continues it exactly where it was.
+pub fn pause(pid: u32, name: &str, memory: u64) -> Result<Paused> {
+    let args = args_of(pid);
+    if args.is_empty() {
+        bail!("process {pid} is gone");
+    }
+    if protected(pid, &args) {
+        bail!("{name} is part of the system or MacCluster and won't be paused");
+    }
+    let pids = descendants(pid);
+    for p in &pids {
+        // SAFETY: plain syscall.
+        unsafe { libc::kill(*p as libc::pid_t, libc::SIGSTOP) };
+    }
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let entry = Paused {
+        pid,
+        name: name.to_string(),
+        pids,
+        memory,
+        at,
+    };
+    let mut list = paused_list();
+    list.retain(|p| p.pid != pid);
+    list.push(entry.clone());
+    save_paused(&list)?;
+    Ok(entry)
+}
+
+pub fn resume(pid: u32) -> Result<String> {
+    let mut list = paused_list();
+    let (pids, name) = match list.iter().find(|p| p.pid == pid) {
+        Some(p) => (p.pids.clone(), p.name.clone()),
+        None => (descendants(pid), short_name(&args_of(pid))),
+    };
+    for p in &pids {
+        // SAFETY: plain syscall.
+        unsafe { libc::kill(*p as libc::pid_t, libc::SIGCONT) };
+    }
+    list.retain(|p| p.pid != pid);
+    save_paused(&list)?;
+    Ok(name)
+}
+
+/// Remembers recent memory per unit to find the fastest grower.
+#[derive(Default)]
+pub struct Growth {
+    seen: HashMap<u32, std::collections::VecDeque<(std::time::Instant, u64)>>,
+}
+
+impl Growth {
+    /// Record a sample and return units with their growth over about the
+    /// last minute (bytes per minute), fastest first.
+    pub fn sample(&mut self, units: &[Unit]) -> Vec<(Unit, f64)> {
+        let now = std::time::Instant::now();
+        let alive: std::collections::HashSet<u32> = units.iter().map(|u| u.pid).collect();
+        self.seen.retain(|pid, _| alive.contains(pid));
+        let mut out = Vec::new();
+        for u in units {
+            let h = self.seen.entry(u.pid).or_default();
+            h.push_back((now, u.memory));
+            while h.len() > 2 && now.duration_since(h[1].0).as_secs() >= 60 {
+                h.pop_front();
+            }
+            if let Some(&(t0, m0)) = h.front() {
+                let secs = now.duration_since(t0).as_secs_f64();
+                if secs >= 15.0 {
+                    out.push((u.clone(), (u.memory as f64 - m0 as f64) / secs * 60.0));
+                }
+            }
+        }
+        out.sort_by(|a, b| b.1.total_cmp(&a.1));
+        out
     }
 }

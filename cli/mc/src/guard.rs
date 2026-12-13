@@ -22,6 +22,15 @@ pub struct GuardArgs {
     /// Act when swap traffic exceeds this many MB/s.
     #[arg(long, default_value_t = 8)]
     swap_rate: u64,
+    /// Critical below this % free: pause the runaway process.
+    #[arg(long, default_value_t = 12)]
+    critical_free: u8,
+    /// Treat swap above 90% of this many GB as critical (default: installed RAM).
+    #[arg(long)]
+    swap_cap_gb: Option<u64>,
+    /// A process growing faster than this (MB per minute) counts as runaway.
+    #[arg(long, default_value_t = 500)]
+    runaway_mb_per_min: u64,
     /// Seconds between checks.
     #[arg(long, default_value_t = 5)]
     every: u64,
@@ -54,12 +63,18 @@ pub async fn guard(home: &Path, args: GuardArgs) -> Result<i32> {
         }
     );
     let mut prev: Option<(Instant, u64)> = None;
+    let mut swap_hist: std::collections::VecDeque<(Instant, u64)> = Default::default();
+    let mut growth = procs::Growth::default();
     let mut tight_for = 0u32;
     let mut quiet_until = Instant::now();
+    let mut critical_quiet_until = Instant::now();
+    let mut tick = 0u64;
     loop {
+        tick += 1;
         let m = tokio::task::spawn_blocking(mc_core::memory_stats)
             .await
             .unwrap_or_default();
+        let cap = args.swap_cap_gb.map(|g| g << 30).unwrap_or(m.total.max(1));
         let traffic = m.swapped_in + m.swapped_out;
         let rate_mb = prev
             .map(|(t, v)| {
@@ -67,48 +82,132 @@ pub async fn guard(home: &Path, args: GuardArgs) -> Result<i32> {
             })
             .unwrap_or(0.0);
         prev = Some((Instant::now(), traffic));
-        let low = m.pressure_free_pct.is_some_and(|p| p < args.min_free);
-        let swapping = rate_mb > args.swap_rate as f64;
-        tight_for = if low || swapping { tight_for + 1 } else { 0 };
 
-        // Two checks in a row, so a brief spike doesn't trigger anything.
-        if tight_for >= 2 && Instant::now() >= quiet_until {
-            let why = match (low, swapping) {
-                (true, true) => format!(
-                    "{}% free and swapping {rate_mb:.0} MB/s",
-                    m.pressure_free_pct.unwrap_or(0)
-                ),
-                (true, false) => format!("only {}% memory free", m.pressure_free_pct.unwrap_or(0)),
-                _ => format!("swapping {rate_mb:.0} MB/s"),
-            };
+        // Swap growth over the last minute -> time until the cap.
+        swap_hist.push_back((Instant::now(), m.swap_used));
+        while swap_hist.len() > 2 && swap_hist[1].0.elapsed().as_secs() >= 60 {
+            swap_hist.pop_front();
+        }
+        let swap_growth = swap_hist
+            .front()
+            .map(|(t, v)| (m.swap_used as f64 - *v as f64) / t.elapsed().as_secs_f64().max(1.0))
+            .unwrap_or(0.0);
+        let mins_to_cap = (swap_growth > 1_000_000.0)
+            .then(|| (cap as f64 * 0.95 - m.swap_used as f64).max(0.0) / swap_growth / 60.0);
+
+        let free = m.pressure_free_pct;
+        let low = free.is_some_and(|p| p < args.min_free);
+        let swapping = rate_mb > args.swap_rate as f64;
+        let critical = free.is_some_and(|p| p < args.critical_free)
+            || m.swap_used as f64 >= cap as f64 * 0.9
+            || mins_to_cap.is_some_and(|t| t < 5.0);
+        tight_for = if low || swapping || critical {
+            tight_for + 1
+        } else {
+            0
+        };
+
+        // Watch per-process growth closely once memory is under strain.
+        let strained =
+            low || swapping || critical || free.is_some_and(|p| p < 50) || m.swap_used > cap / 2;
+        let ranked = if strained || tick.is_multiple_of(6) {
             let units = tokio::task::spawn_blocking(procs::units)
                 .await
                 .unwrap_or_default();
+            growth.sample(&units)
+        } else {
+            vec![]
+        };
+        let runaway = ranked
+            .iter()
+            .find(|(u, rate)| {
+                *rate >= (args.runaway_mb_per_min << 20) as f64 && u.memory > 256 << 20
+            })
+            .cloned();
+        if std::env::var_os("MC_GUARD_DEBUG").is_some() {
+            let top: Vec<String> = ranked
+                .iter()
+                .take(3)
+                .map(|(u, r)| {
+                    format!(
+                        "{}={}MB {:+.0}MB/min",
+                        u.name,
+                        u.memory >> 20,
+                        r / 1_048_576.0
+                    )
+                })
+                .collect();
+            eprintln!("debug: free={free:?} swap={} critical={critical} tight_for={tight_for} top={top:?}", mem(m.swap_used));
+        }
+        let eta = mins_to_cap
+            .map(|t| format!(", swap cap in ~{t:.0} min"))
+            .unwrap_or_default();
+
+        // Act once a runaway has been measured (needs ~15 s of samples), or
+        // after a few critical checks even without one.
+        if critical
+            && tight_for >= 2
+            && Instant::now() >= critical_quiet_until
+            && (runaway.is_some() || tight_for >= 6)
+        {
+            // Re-check soon if nothing could be done yet; a runaway may
+            // only become measurable a few seconds later.
+            critical_quiet_until =
+                Instant::now() + Duration::from_secs(if runaway.is_some() { 60 } else { 20 });
+            let why = format!(
+                "memory critical ({}% free, {} swap{eta})",
+                free.unwrap_or(0),
+                mem(m.swap_used)
+            );
+            if args.auto {
+                if let Some((u, _)) = ranked
+                    .iter()
+                    .find(|(u, _)| u.kind == Kind::Movable && u.memory > 256 << 20)
+                {
+                    move_unit(u, &why).await;
+                }
+            }
+            match &runaway {
+                Some((u, rate)) => pause_runaway(u, *rate, &why).await,
+                None => {
+                    if let Some((b, _)) = ranked.first() {
+                        notify(
+                            "Memory critical",
+                            &format!(
+                                "{why}. Biggest: {} ({}). Save your work.",
+                                b.name,
+                                mem(b.memory)
+                            ),
+                        );
+                    }
+                }
+            }
+            quiet_until = Instant::now() + Duration::from_secs(120);
+        } else if tight_for >= 2 && Instant::now() >= quiet_until {
+            // Two checks in a row, so a brief spike doesn't trigger anything.
+            let why = match (low, swapping) {
+                (true, true) => format!(
+                    "{}% free and swapping {rate_mb:.0} MB/s{eta}",
+                    free.unwrap_or(0)
+                ),
+                (true, false) => format!("only {}% memory free{eta}", free.unwrap_or(0)),
+                _ => format!("swapping {rate_mb:.0} MB/s{eta}"),
+            };
+            let units: Vec<_> = if ranked.is_empty() {
+                tokio::task::spawn_blocking(procs::units)
+                    .await
+                    .unwrap_or_default()
+            } else {
+                let mut v: Vec<_> = ranked.iter().map(|(u, _)| u.clone()).collect();
+                v.sort_by_key(|u| std::cmp::Reverse(u.memory));
+                v
+            };
             let movable = units
                 .iter()
                 .find(|u| u.kind == Kind::Movable && u.memory > 256 << 20);
-            let biggest = units.first();
             match (movable, args.auto) {
                 (Some(u), true) => {
-                    let pid = u.pid;
-                    let res = tokio::task::spawn_blocking(move || -> Result<procs::MovePlan> {
-                        let plan = procs::plan_move(pid)?;
-                        procs::execute_move(&plan)?;
-                        Ok(plan)
-                    })
-                    .await?;
-                    match res {
-                        Ok(plan) => notify(
-                            "Moved to your iMac",
-                            &format!(
-                                "{} ({}) — {why}. Log: {}",
-                                u.name,
-                                mc_core::format_gb(u.memory),
-                                plan.log.display()
-                            ),
-                        ),
-                        Err(e) => notify("Couldn't move", &format!("{}: {e:#}", u.name)),
-                    }
+                    move_unit(u, &why).await;
                     quiet_until = Instant::now() + Duration::from_secs(120);
                 }
                 (Some(u), false) => {
@@ -123,14 +222,22 @@ pub async fn guard(home: &Path, args: GuardArgs) -> Result<i32> {
                     quiet_until = Instant::now() + Duration::from_secs(300);
                 }
                 (None, _) => {
-                    if let Some(b) = biggest {
+                    let grower = runaway
+                        .as_ref()
+                        .map(|(u, r)| format!(" {} is growing {}/min.", u.name, mem(*r as u64)))
+                        .unwrap_or_default();
+                    if let Some(b) = units.first() {
                         let what = match b.kind {
                             Kind::Restartable => "restarting it would help",
                             _ => "it has to stay on this Mac",
                         };
                         notify(
                             "Memory is tight",
-                            &format!("{why}. Biggest: {} ({}), {what}.", b.name, mem(b.memory)),
+                            &format!(
+                                "{why}. Biggest: {} ({}), {what}.{grower}",
+                                b.name,
+                                mem(b.memory)
+                            ),
                         );
                     }
                     quiet_until = Instant::now() + Duration::from_secs(300);
@@ -139,6 +246,82 @@ pub async fn guard(home: &Path, args: GuardArgs) -> Result<i32> {
         }
         tokio::time::sleep(Duration::from_secs(args.every)).await;
     }
+}
+
+async fn move_unit(u: &procs::Unit, why: &str) {
+    let pid = u.pid;
+    let res = tokio::task::spawn_blocking(move || -> Result<procs::MovePlan> {
+        let plan = procs::plan_move(pid)?;
+        procs::execute_move(&plan)?;
+        Ok(plan)
+    })
+    .await;
+    match res {
+        Ok(Ok(plan)) => notify(
+            "Moved to your iMac",
+            &format!(
+                "{} ({}): {why}. Log: {}",
+                u.name,
+                mem(u.memory),
+                plan.log.display()
+            ),
+        ),
+        Ok(Err(e)) => notify("Couldn't move", &format!("{}: {e:#}", u.name)),
+        Err(e) => notify("Couldn't move", &format!("{}: {e}", u.name)),
+    }
+}
+
+/// Pause the runaway: directly for background processes, after asking for apps.
+async fn pause_runaway(u: &procs::Unit, rate: f64, why: &str) {
+    let (pid, name, memory) = (u.pid, u.name.clone(), u.memory);
+    let is_app = procs::is_app(&procs::args_of(pid));
+    if is_app {
+        let question = format!(
+            "{name} is using {} and growing {} a minute: {why}.\n\nPause it? Its windows will freeze, but nothing is lost. Resume it from mc ui or with `mc resume {pid}`.",
+            mem(memory),
+            mem(rate as u64)
+        );
+        let yes =
+            tokio::task::spawn_blocking(move || ask(&question, "Pause it", "Leave it running"))
+                .await
+                .unwrap_or(false);
+        if !yes {
+            println!("mc guard: left {name} running (not confirmed)");
+            return;
+        }
+    }
+    match tokio::task::spawn_blocking(move || procs::pause(pid, &name, memory)).await {
+        Ok(Ok(p)) => notify(
+            &format!("Paused {}", p.name),
+            &format!(
+                "It grew {}/min ({why}). Resume: mc ui or `mc resume {}`.",
+                mem(rate as u64),
+                p.pid
+            ),
+        ),
+        Ok(Err(e)) => notify("Couldn't pause", &format!("{e:#}")),
+        Err(e) => notify("Couldn't pause", &format!("{e}")),
+    }
+}
+
+/// Ask with a macOS dialog; false if declined or not answered in 45 s.
+fn ask(question: &str, yes: &str, no: &str) -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    let q = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let script = format!(
+        "display dialog \"{}\" with title \"MacCluster\" buttons {{\"{}\", \"{}\"}} default button \"{}\" with icon caution giving up after 45",
+        q(question), q(no), q(yes), q(yes)
+    );
+    std::process::Command::new("/usr/bin/osascript")
+        .args(["-e", &script])
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout).contains(&format!("button returned:{yes}"))
+                && !String::from_utf8_lossy(&o.stdout).contains("gave up:true")
+        })
+        .unwrap_or(false)
 }
 
 fn mem(b: u64) -> String {

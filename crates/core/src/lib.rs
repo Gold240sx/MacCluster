@@ -176,25 +176,80 @@ fn linux_memory() -> Option<MemoryStats> {
 }
 
 /// Resident memory and process count of each process group.
-pub fn group_memory() -> std::collections::HashMap<u32, (u64, u32)> {
-    let mut m = std::collections::HashMap::new();
-    if let Some(out) = run_out("ps", &["-axo", "pgid=,rss="]) {
-        for line in out.lines() {
-            let mut it = line.split_whitespace();
-            if let (Some(g), Some(r)) = (it.next(), it.next()) {
-                if let (Ok(g), Ok(r)) = (g.parse::<u32>(), r.parse::<u64>()) {
-                    let e = m.entry(g).or_insert((0, 0));
-                    e.0 += r * 1024;
-                    e.1 += 1;
+/// Memory of each job: every process in its process group plus every
+/// descendant of its leader, even ones that started their own group
+/// (setsid/detached workers). Keyed by the job's leader pid.
+pub fn job_memory(leaders: &[u32]) -> std::collections::HashMap<u32, (u64, u32)> {
+    let mut out = std::collections::HashMap::new();
+    let Some(ps) = run_out("ps", &["-axo", "pid=,ppid=,pgid=,rss="]) else {
+        return out;
+    };
+    let rows: Vec<(u32, u32, u32, u64)> = ps
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<_> = l.split_whitespace().collect();
+            Some((
+                f.first()?.parse().ok()?,
+                f.get(1)?.parse().ok()?,
+                f.get(2)?.parse().ok()?,
+                f.get(3)?.parse().ok()?,
+            ))
+        })
+        .collect();
+    for &leader in leaders {
+        let mut members: std::collections::HashSet<u32> = rows
+            .iter()
+            .filter(|r| r.2 == leader || r.0 == leader)
+            .map(|r| r.0)
+            .collect();
+        loop {
+            let before = members.len();
+            for r in &rows {
+                if members.contains(&r.1) {
+                    members.insert(r.0);
                 }
             }
+            if members.len() == before {
+                break;
+            }
         }
+        let rss = rows
+            .iter()
+            .filter(|r| members.contains(&r.0))
+            .map(|r| r.3 * 1024)
+            .sum();
+        out.insert(leader, (rss, members.len() as u32));
     }
-    m
+    out
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn job_memory_follows_detached_children() {
+        use std::os::unix::process::CommandExt;
+        let mut child = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "sleep 30 & perl -e 'use POSIX; POSIX::setsid(); sleep 30' & wait",
+            ])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let pid = child.id();
+        let (rss, count) = super::job_memory(&[pid])[&pid];
+        let _ = std::process::Command::new("kill")
+            .args(["-9", "--", &format!("-{pid}")])
+            .status();
+        let _ = std::process::Command::new("pkill")
+            .args(["-f", "POSIX::setsid"])
+            .status();
+        let _ = child.wait();
+        assert!(count >= 3, "found {count} processes");
+        assert!(rss > 0);
+    }
+
     #[test]
     fn swapusage_parses() {
         let (used, total) = super::parse_swapusage(
