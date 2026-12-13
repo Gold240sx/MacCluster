@@ -402,6 +402,19 @@ fn xcodebuild_command(args: &[String]) -> Vec<String> {
             test.push(flag.into());
         }
     }
+    // Your signing certificate and provisioning profiles live on your own
+    // Mac, so sign test builds ad hoc ("Sign to Run Locally") unless the
+    // command sets signing itself.
+    if !test.iter().any(|a| a.starts_with("CODE_SIGN")) {
+        for setting in [
+            "CODE_SIGN_STYLE=Manual",
+            "CODE_SIGN_IDENTITY=-",
+            "DEVELOPMENT_TEAM=",
+            "PROVISIONING_PROFILE_SPECIFIER=",
+        ] {
+            test.push(setting.into());
+        }
+    }
     let q = |v: &[String]| {
         v.iter()
             .map(|a| format!("'{}'", a.replace('\'', "'\\''")))
@@ -583,6 +596,7 @@ mod tests {
             .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(stdout.contains("[test][-project][zude.xcodeproj][-scheme][Zude][-destination][platform=macOS][-skipMacroValidation]"), "{stdout}");
+        assert!(stdout.contains("[CODE_SIGN_IDENTITY=-]"), "{stdout}");
         assert_eq!(r("swift", &["build"]), Route::Local);
         assert_eq!(r("pnpm", &["--version"]), Route::Local);
         assert_eq!(r("bun", &["index.ts"]), Route::Local);

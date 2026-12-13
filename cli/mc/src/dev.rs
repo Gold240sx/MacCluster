@@ -73,6 +73,28 @@ pub async fn dev(home: &Path, args: DevArgs) -> Result<i32> {
         me,
     } = open_paired(home, args.on.clone()).await?;
     let worker_name = session.server.name.clone();
+    // An Intel worker can't link Apple-silicon-only frameworks: say so up
+    // front instead of after a long build.
+    let cmdline = args.command.join(" ");
+    if session.server.arch == mc_protocol::Arch::X86_64
+        && (cmdline.contains("xcodebuild")
+            || cmdline.contains("swift test")
+            || cmdline.contains("swift build"))
+        && !cmdline.contains("iOS Simulator")
+    {
+        let blockers = arm64_only_frameworks(&root);
+        if !blockers.is_empty() {
+            eprintln!(
+                "mc: warning: {worker_name} is an Intel Mac, and these frameworks have no Intel (x86_64) macOS build, so a Mac build there will fail to link:"
+            );
+            for b in &blockers {
+                eprintln!("mc:   {b}");
+            }
+            eprintln!(
+                "mc: iOS Simulator tests and Swift packages without them can still run there."
+            );
+        }
+    }
     let (addr, server_fp) = (session.addr, session.server_fp.clone());
     let filter = Filter::new(&root)?;
     let workspace = workspace_name(&root);
@@ -729,6 +751,58 @@ async fn local_listener(port: u16) -> Option<String> {
     Some(who.unwrap_or_default())
 }
 
+/// `.xcframework`s under `root` whose macOS slice lacks x86_64.
+pub(crate) fn arm64_only_frameworks(root: &Path) -> Vec<String> {
+    fn walk(dir: &Path, root: &Path, depth: u32, out: &mut Vec<String>) {
+        if depth > 8 {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            if mc_sync::ALWAYS_SKIP.contains(&name.as_str()) || name == ".mc-build" {
+                continue;
+            }
+            if name.ends_with(".xcframework") {
+                if let Ok(plist) = std::fs::read_to_string(p.join("Info.plist")) {
+                    if macos_lacks_x86(&plist) {
+                        out.push(p.strip_prefix(root).unwrap_or(&p).display().to_string());
+                    }
+                }
+                continue;
+            }
+            walk(&p, root, depth + 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, 0, &mut out);
+    out.sort();
+    out
+}
+
+/// True if the XML Info.plist of an xcframework has macOS libraries and
+/// none of them include x86_64 (Mac Catalyst slices don't count).
+fn macos_lacks_x86(plist: &str) -> bool {
+    let mut has_macos = false;
+    for lib in plist.split("<dict>").skip(1) {
+        let mac =
+            lib.contains("<string>macos</string>") && !lib.contains("SupportedPlatformVariant");
+        if mac {
+            has_macos = true;
+            if lib.contains("<string>x86_64</string>") {
+                return false;
+            }
+        }
+    }
+    has_macos
+}
+
 /// Folders (two levels deep) holding the most bytes among `paths`.
 fn biggest_dirs(
     paths: &[String],
@@ -753,6 +827,20 @@ fn biggest_dirs(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn spots_arm64_only_mac_frameworks() {
+        let arm = "<plist><dict><key>AvailableLibraries</key><array><dict><key>SupportedArchitectures</key><array><string>arm64</string></array><key>SupportedPlatform</key><string>macos</string></dict><dict><key>SupportedArchitectures</key><array><string>arm64</string></array><key>SupportedPlatform</key><string>ios</string></dict></array></dict></plist>";
+        let fat = arm.replacen(
+            "<string>arm64</string>",
+            "<string>arm64</string><string>x86_64</string>",
+            1,
+        );
+        let ios_only = arm.replace("<string>macos</string>", "<string>ios</string>");
+        assert!(super::macos_lacks_x86(arm));
+        assert!(!super::macos_lacks_x86(&fat));
+        assert!(!super::macos_lacks_x86(&ios_only));
+    }
+
     #[test]
     fn biggest_dirs_groups_two_levels() {
         let paths: Vec<String> = [

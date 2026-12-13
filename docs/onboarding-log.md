@@ -329,3 +329,18 @@ Michael, after the first remote `pnpm build` of Business Dash (turbo, 19
 packages): "it was WAYYY faster than running internally with my mbp
 struggling for resources and slowing down everything." The 2019 Intel iMac
 beat the M1 Pro, because the M1 Pro was out of memory and swapping.
+4. Next: missing provisioning profiles for com.inovadev.zude(.helper). The
+   signing certificate and profiles live only on the MacBook. Built in:
+   unless the command sets CODE_SIGN* itself, worker test runs are signed ad
+   hoc (`CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
+   PROVISIONING_PROFILE_SPECIFIER=`). Entitlements that need a team (app
+   groups, keychain sharing) may behave differently in those tests.
+5. Intel worker vs Apple-silicon-only binaries: `Vendor/Tailscale/TailscaleKit.xcframework`
+   has no x86_64 macOS slice, so the Mac app can't link on the 2019 iMac.
+   `mc dev` now checks the project's xcframeworks before a Mac build on an
+   Intel worker and lists the ones that will fail.
+   Options: build the framework with an x86_64 slice, make it optional in
+   test builds, or run only packages that don't use it.
+➡️ Product: show each worker's architecture next to its name, and warn
+before routing a Mac build that can't link there. Apple silicon workers
+avoid this entirely.
