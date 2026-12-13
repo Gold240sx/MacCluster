@@ -44,15 +44,14 @@ cargo build --release
 ```
 
 The first build downloads dependencies and takes a few minutes, longer on
-the iMac. To be able to type `mc` and `mc-agent` from anywhere, install them:
+the iMac. Then install, so `mc` and `mc-agent` work from anywhere:
 
 ```sh
-cargo install --path cli/mc
-cargo install --path crates/agent
+scripts/install.sh worker   # on the iMac (also allows mc-agent through the firewall)
+scripts/install.sh          # on the MacBook
 ```
 
-(Re-run those two lines after each `git pull`. Without installing, use
-`./target/release/mc` and `./target/release/mc-agent` from this folder.)
+Re-run it after each `git pull`.
 
 ## 3. Start the agent on the iMac
 
@@ -87,7 +86,7 @@ mc run -- sleep 60      # then press Ctrl-C: the job stops on the iMac
 ## If pairing fails with "Broken pipe" or times out
 
 That means the macOS firewall on the worker is cutting connections to
-`mc-agent`. Allow it on the worker (the iMac):
+`mc-agent`. `scripts/install.sh worker` handles this; the manual steps are:
 
 ```sh
 cargo install --path crates/agent        # puts mc-agent at ~/.cargo/bin/mc-agent
