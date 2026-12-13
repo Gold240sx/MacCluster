@@ -140,7 +140,7 @@ struct OnboardingView: View {
                             .font(.title2).foregroundStyle(chosen == r ? Color.accentColor : .secondary)
                     }
                     .padding(14)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(.background.secondary))
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Color.mcCard))
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(chosen == r ? Color.accentColor : .clear, lineWidth: 2))
                     .contentShape(Rectangle())
                 }

@@ -122,10 +122,33 @@ public struct ProcessUnit: Codable, Equatable, Identifiable, Sendable {
     public var memory: UInt64
     public var processes: UInt32
     public var hint: String
+    /// Every process in this unit (newer mc).
+    public var pids: [UInt32]?
+    /// From mc when it knows; otherwise guessed from the command line.
+    public var isApp: Bool?
+    /// Same value for duplicates of the same thing (newer mc).
+    public var group: String?
+    /// Copies of an app open at once (newer mc).
+    public var instances: UInt32?
     public var id: UInt32 { pid }
 
     /// GUI apps live in an .app bundle (detail is the command line).
-    public var isApp: Bool { detail.contains(".app/Contents/") }
+    public var isGUIApp: Bool { isApp ?? detail.contains(".app/Contents/") }
+
+    /// Key for spotting the same thing running more than once.
+    public var duplicateKey: String {
+        if let g = group, !g.isEmpty { return g }
+        var n = name
+        if let r = n.range(of: " (from ") { n = String(n[..<r.lowerBound]) }
+        return n.trimmingCharacters(in: .whitespaces).lowercased()
+    }
+}
+
+extension Array where Element == ProcessUnit {
+    /// Units whose duplicateKey appears more than once, keyed by it.
+    public var duplicateGroups: [String: [ProcessUnit]] {
+        Dictionary(grouping: self, by: \.duplicateKey).filter { $0.value.count > 1 }
+    }
 }
 
 public struct PausedProcess: Codable, Equatable, Identifiable, Sendable {
@@ -231,6 +254,12 @@ public struct PairedWorker: Codable, Equatable, Identifiable, Sendable {
     public var fingerprint: String
     public var address: String?
     public var id: String { fingerprint }
+
+    public init(name: String, fingerprint: String, address: String?) {
+        self.name = name
+        self.fingerprint = fingerprint
+        self.address = address
+    }
 }
 
 public enum Format {

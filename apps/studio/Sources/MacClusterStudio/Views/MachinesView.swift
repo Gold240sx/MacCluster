@@ -9,10 +9,7 @@ struct MachinesView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading) {
-                    Text("Macs & Pairing").font(.largeTitle.weight(.semibold))
-                    Text("Macs running MacCluster on this network or over a Thunderbolt cable.").foregroundStyle(.secondary)
-                }
+                PageHeader(title: "Macs & Pairing", subtitle: "Macs running MacCluster on this network or over a Thunderbolt cable.", symbol: "link")
                 if model.role?.sendsWork ?? true {
                     DiscoveryCard(pairing: $pairing)
                     Card(title: "Paired workers") {
@@ -52,7 +49,7 @@ struct MachinesView: View {
                     }
                 }
             }
-            .padding(20)
+            .padding(24)
         }
         .sheet(item: $pairing) { m in PairSheet(machine: m) }
         .task { if model.machines.isEmpty { await model.scan() } }

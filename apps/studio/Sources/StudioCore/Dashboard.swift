@@ -91,17 +91,25 @@ public final class DashboardServer: @unchecked Sendable {
     }
 
     /// POST /api/<action>?pid=N and return the message the dashboard sends back.
-    public func action(_ name: String, pid: UInt32) async throws -> String {
-        var req = URLRequest(url: url("/api/\(name)?pid=\(pid)"))
+    public func action(_ name: String, pid: UInt32, extra: String = "") async throws -> String {
+        var req = URLRequest(url: url("/api/\(name)?pid=\(pid)\(extra)"))
         req.httpMethod = "POST"
         req.setValue(token, forHTTPHeaderField: "X-MC-Token")
         req.timeoutInterval = 120
         let (data, _) = try await session.data(for: req)
         struct Reply: Decodable { var message: String }
-        return (try? JSONDecoder().decode(Reply.self, from: data).message) ?? String(decoding: data, as: UTF8.self)
+        if let m = try? JSONDecoder().decode(Reply.self, from: data).message { return m }
+        // An older mc answers unknown actions with the snapshot.
+        if (try? Snapshot.decode(data)) != nil {
+            throw StudioError("This version of mc can't \(name) processes yet. Rebuild with the latest dev-offload.")
+        }
+        return String(decoding: data, as: UTF8.self)
     }
 
     public func move(pid: UInt32) async throws -> String { try await action("move", pid: pid) }
     public func resume(pid: UInt32) async throws -> String { try await action("resume", pid: pid) }
     public func stopDaemon(pid: UInt32) async throws -> String { try await action("stop", pid: pid) }
+    public func kill(pid: UInt32, force: Bool) async throws -> String {
+        try await action("kill", pid: pid, extra: force ? "&force=1" : "")
+    }
 }

@@ -52,9 +52,9 @@ enum Health {
     }
     var color: Color {
         switch self {
-        case .healthy: return .green
-        case .tight: return .orange
-        case .swapping: return .red
+        case .healthy: return .mcRemote
+        case .tight: return .mcCompressed
+        case .swapping: return .mcSwap
         case .unknown: return .secondary
         }
     }
@@ -88,6 +88,16 @@ final class AppModel: ObservableObject {
     @Published var banner: String?
     @Published var busy: Set<UInt32> = []
     @Published var missingBinaries = false
+    /// Show the app in the Dock; off = menu bar only.
+    @Published var showInDock: Bool = UserDefaults.standard.object(forKey: "showInDock") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(showInDock, forKey: "showInDock")
+            applyDockPolicy()
+        }
+    }
+
+    /// MC_STUDIO_DEMO=1: sample data, no `mc` (screenshots, UI work).
+    let demo = ProcessInfo.processInfo.environment["MC_STUDIO_DEMO"] == "1"
 
     let server = DashboardServer()
     private var lastSwap: (date: Date, inOut: UInt64)?
@@ -95,7 +105,7 @@ final class AppModel: ObservableObject {
     private var slowTask: Task<Void, Never>?
     private var failures = 0
 
-    var role: Role? { Role(rawValue: roleRaw) }
+    var role: Role? { demo ? .both : Role(rawValue: roleRaw) }
 
     var health: Health {
         guard connectedToDashboard else { return .unknown }
@@ -105,8 +115,41 @@ final class AppModel: ObservableObject {
     }
 
     init() {
+        if demo {
+            loadDemo()
+            return
+        }
         missingBinaries = MC.binary("mc") == nil
         start()
+    }
+
+    func applyDockPolicy() {
+        NSApp?.setActivationPolicy(showInDock ? .regular : .accessory)
+        if !showInDock { NSApp?.activate(ignoringOtherApps: true) }
+    }
+
+    private func loadDemo() {
+        guard let s = try? Snapshot.decode(Data(Snapshot.demoJSON.utf8)) else { return }
+        snapshot = s
+        connectedToDashboard = true
+        swapRate = 9_400_000
+        swapAtOpen = s.local.swapUsed + 1_300_000_000
+        let now = Date()
+        history = (0..<300).map { i in
+            let t = Double(i) / 299
+            let off = t < 0.35 ? 0 : UInt64(Double(s.worker!.offloaded) * min(1, (t - 0.35) * 3))
+            let swap = UInt64(Double(s.local.swapUsed) * (1.12 - 0.12 * min(1, max(0, t - 0.35) * 2)))
+            return HistoryPoint(time: now.addingTimeInterval(Double(i - 299) * 2), swap: swap, offloaded: off)
+        }
+        status.workers = [PairedWorker(name: "Michaels-iMac", fingerprint: "demo", address: "169.254.132.52:7420")]
+        status.guardInstalled = true
+        status.shimsInstalled = true
+        machines = [FoundMachine(name: "Michaels-iMac", arch: "x86_64", memoryBytes: 128 << 30, paired: true, address: "169.254.132.52:7420")]
+        worker.running = true
+        worker.installed = true
+        worker.pairingCode = "048215"
+        worker.firewall = .allowed
+        worker.xcode = .selected("26.3 (17C529)")
     }
 
     func start() {
@@ -170,6 +213,7 @@ final class AppModel: ObservableObject {
     }
 
     func refreshStatus() async {
+        if demo { return }
         status = await ClusterStatus.load()
         if role?.runsWork ?? false {
             worker = await WorkerAgent.status()
@@ -184,6 +228,10 @@ final class AppModel: ObservableObject {
 
     func resume(_ p: PausedProcess) async {
         await act(p.pid) { try await self.server.resume(pid: p.pid) }
+    }
+
+    func kill(_ unit: ProcessUnit, force: Bool) async {
+        await act(unit.pid) { try await self.server.kill(pid: unit.pid, force: force) }
     }
 
     func stopDaemon(_ unit: ProcessUnit) async {

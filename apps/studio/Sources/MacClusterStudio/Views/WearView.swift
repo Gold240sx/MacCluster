@@ -9,11 +9,7 @@ struct WearView: View {
         let wear = model.snapshot.wear
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading) {
-                    Text("SSD Wear").font(.largeTitle.weight(.semibold))
-                    Text("On Apple silicon the SSD is soldered to the board. Every gigabyte written to swap wears a part that can't be replaced.")
-                        .foregroundStyle(.secondary)
-                }
+                PageHeader(title: "SSD Wear", subtitle: "On Apple silicon the SSD is soldered to the board. Every gigabyte written to swap wears a part that can't be replaced.", symbol: "internaldrive")
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 12) {
                     StatTile(label: "Swap written since boot", value: fmt(wear.swapWritten),
                              detail: wear.uptimeSecs > 0 ? "over \(Format.duration(wear.uptimeSecs))" : nil,
@@ -30,7 +26,7 @@ struct WearView: View {
                         if let p = ssd.percentUsed {
                             KeyValue(key: "Rated endurance used (drive's estimate)", value: "\(p)%",
                                      color: p >= 80 ? .mcSwap : .primary)
-                            ProgressView(value: Double(min(p, 100)), total: 100).tint(p >= 80 ? Color.mcSwap : Color.accentColor)
+                            LevelBar(value: UInt64(min(p, 100)), total: 100, color: p >= 80 ? Color.mcSwap : Color.mcRemote)
                         }
                         if let h = ssd.powerOnHours { KeyValue(key: "Power-on hours", value: "\(h)") }
                     } else if wear.smartctlMissing {
@@ -42,7 +38,7 @@ struct WearView: View {
                     }
                 }
             }
-            .padding(20)
+            .padding(24)
         }
     }
 

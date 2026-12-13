@@ -9,9 +9,12 @@ struct StudioApp: App {
         Window("MacCluster Studio", id: "main") {
             RootView()
                 .environmentObject(model)
-                .frame(minWidth: 900, minHeight: 620)
+                .frame(minWidth: 960, minHeight: 640)
+                .preferredColorScheme(.dark)
+                .onAppear { model.applyDockPolicy() }
         }
-        .defaultSize(width: 1100, height: 760)
+        .defaultSize(width: 1180, height: 820)
+        .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {}
             CommandGroup(after: .appSettings) {
@@ -19,8 +22,12 @@ struct StudioApp: App {
             }
         }
 
+        Settings {
+            SettingsView().environmentObject(model).preferredColorScheme(.dark)
+        }
+
         MenuBarExtra {
-            MenuBarView().environmentObject(model)
+            MenuBarView().environmentObject(model).preferredColorScheme(.dark)
         } label: {
             MenuBarLabel().environmentObject(model)
         }
@@ -33,12 +40,15 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if model.onboarded && model.role != nil {
+            if ProcessInfo.processInfo.environment["MC_STUDIO_PREVIEW_MENU"] == "1" {
+                MenuBarView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.demo || (model.onboarded && model.role != nil) {
                 MainView()
             } else {
                 OnboardingView()
             }
         }
+        .background(StudioBackground())
         .overlay(alignment: .top) {
             if model.missingBinaries {
                 Text("mc isn't bundled in this build. Build the app with apps/studio/build.sh.")
@@ -92,15 +102,16 @@ struct MainView: View {
     @State private var selection: Pane?
 
     var body: some View {
-        let sections = Pane.available(for: model.role ?? .controller)
+        let sections = Pane.available(for: model.role ?? (model.demo ? .both : .controller))
         NavigationSplitView {
             List(selection: $selection) {
                 ForEach(sections) { s in
                     NavigationLink(value: s) { Label(s.title, systemImage: s.symbol) }
                 }
             }
-            .navigationSplitViewColumnWidth(min: 190, ideal: 210)
-            .safeAreaInset(edge: .bottom) { SidebarStatus().padding(10) }
+            .navigationSplitViewColumnWidth(min: 210, ideal: 230)
+            .safeAreaInset(edge: .top) { SidebarBrand().padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 4) }
+            .safeAreaInset(edge: .bottom) { SidebarStatus().padding(12) }
         } detail: {
             Group {
                 switch selection ?? sections[0] {
@@ -113,6 +124,7 @@ struct MainView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(StudioBackground())
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 0) {
                     if let msg = model.banner { BannerView(text: msg) { model.banner = nil } }
@@ -120,7 +132,25 @@ struct MainView: View {
                 }
             }
         }
-        .onAppear { if selection == nil { selection = sections.first } }
+        .onAppear {
+            if selection == nil {
+                let env = ProcessInfo.processInfo.environment["MC_STUDIO_PANE"]
+                selection = sections.first { $0.rawValue == env } ?? sections.first
+            }
+        }
+    }
+}
+
+struct SidebarBrand: View {
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 34, height: 34)
+            VStack(alignment: .leading, spacing: 0) {
+                Text("MacCluster").font(.system(.headline, design: .rounded))
+                Text("Studio").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
     }
 }
 
@@ -142,7 +172,7 @@ struct SidebarStatus: View {
             }
             if model.role?.runsWork ?? false {
                 HStack(spacing: 6) {
-                    Circle().fill(model.worker.running ? Color.green : Color.secondary).frame(width: 8, height: 8)
+                    Circle().fill(model.worker.running ? Color.mcRemote : Color.secondary).frame(width: 8, height: 8)
                     Text(model.worker.running ? "Accepting work" : "Worker off").font(.callout)
                 }
                 if model.worker.running, let code = model.worker.pairingCode {
@@ -150,7 +180,9 @@ struct SidebarStatus: View {
                 }
             }
         }
+        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard()
     }
 }
 
@@ -164,8 +196,8 @@ struct BannerView: View {
             Text(text).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.borderless)
         }
-        .padding(10)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider() }
+        .padding(12)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .top) { Rectangle().fill(Color.mcStroke).frame(height: 1) }
     }
 }

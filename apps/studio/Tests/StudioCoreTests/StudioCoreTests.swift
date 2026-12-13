@@ -61,7 +61,7 @@ final class StudioCoreTests: XCTestCase {
         XCTAssertEqual(s.local.pressureFreePct, 34)
         XCTAssertEqual(s.local.used, 11_000_000_000)
         XCTAssertEqual(s.units.first?.kind, .movable)
-        XCTAssertTrue(s.units[1].isApp)
+        XCTAssertTrue(s.units[1].isGUIApp)
         XCTAssertEqual(s.moveProgress?.percent, 50)
         XCTAssertEqual(s.moveProgress?.title, "Copying changed files")
         XCTAssertEqual(s.worker?.poolIn, 671_000_000)
@@ -77,6 +77,29 @@ final class StudioCoreTests: XCTestCase {
         XCTAssertEqual(s.error, "worker did not answer")
         XCTAssertTrue(s.units.isEmpty)
         XCTAssertNil(s.worker)
+    }
+
+    func testDuplicates() throws {
+        let json = """
+        {"units":[
+          {"pid":1,"name":"convex-dev/mcp-server (MCP server) (from Cursor)","detail":"","kind":"local","memory":1,"processes":1,"hint":""},
+          {"pid":2,"name":"convex-dev/mcp-server (MCP server) (from Claude)","detail":"","kind":"local","memory":1,"processes":1,"hint":""},
+          {"pid":3,"name":"Xcode","detail":"","kind":"local","memory":1,"processes":1,"hint":""},
+          {"pid":4,"name":"a","detail":"","kind":"local","memory":1,"processes":1,"hint":"","group":"g"},
+          {"pid":5,"name":"b","detail":"","kind":"local","memory":1,"processes":1,"hint":"","group":"g","is_app":true}]}
+        """
+        let s = try Snapshot.decode(Data(json.utf8))
+        let d = s.units.duplicateGroups
+        XCTAssertEqual(d.count, 2)
+        XCTAssertEqual(d["convex-dev/mcp-server (mcp server)"]?.count, 2)
+        XCTAssertEqual(d["g"]?.count, 2)
+        XCTAssertTrue(s.units[4].isGUIApp)
+    }
+
+    func testDemoSnapshot() throws {
+        let s = try Snapshot.decode(Data(Snapshot.demoJSON.utf8))
+        XCTAssertNotNil(s.worker)
+        XCTAssertFalse(s.units.duplicateGroups.isEmpty)
     }
 
     func testUnknownKind() throws {

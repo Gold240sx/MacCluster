@@ -10,11 +10,7 @@ struct ProtectionView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading) {
-                    Text("Protection").font(.largeTitle.weight(.semibold))
-                    Text("Keep this Mac from running out of memory and crashing, and keep work off swap.")
-                        .foregroundStyle(.secondary)
-                }
+                PageHeader(title: "Protection", subtitle: "Keep this Mac from running out of memory and crashing, and keep work off swap.", symbol: "shield.lefthalf.filled")
                 Card(title: "Guard", subtitle: model.status.guardInstalled ? "on, starts at login" : "off") {
                     Text("Watches memory pressure and swap traffic. When memory gets tight it tells you what can move. Near the swap limit it pauses whatever is growing out of control, so the Mac doesn't crash and nothing is lost.")
                         .font(.callout).foregroundStyle(.secondary)
@@ -52,7 +48,7 @@ struct ProtectionView: View {
                     }
                 }
             }
-            .padding(20)
+            .padding(24)
         }
         .onAppear { autoMove = MC.guardAuto || autoMove }
     }

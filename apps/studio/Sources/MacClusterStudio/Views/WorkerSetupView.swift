@@ -13,11 +13,7 @@ struct WorkerSetupView: View {
         let w = model.worker
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading) {
-                    Text("This Mac as Worker").font(.largeTitle.weight(.semibold))
-                    Text("Runs dev servers, tests and builds for your other Macs, in the background and at login.")
-                        .foregroundStyle(.secondary)
-                }
+                PageHeader(title: "This Mac as Worker", subtitle: "Runs dev servers, tests and builds for your other Macs, in the background and at login.", symbol: "desktopcomputer")
                 HStack(alignment: .top, spacing: 12) {
                     serviceCard(w)
                     codeCard(w)
@@ -32,7 +28,7 @@ struct WorkerSetupView: View {
                     }
                 }
             }
-            .padding(20)
+            .padding(24)
         }
         .task { await model.refreshStatus() }
     }
