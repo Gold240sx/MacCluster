@@ -20,6 +20,12 @@ extension Color {
 
 func fmt(_ b: UInt64) -> String { Format.bytes(b) }
 
+/// "Michaels-iMac" -> "iMac", for buttons.
+func shortName(_ name: String?) -> String {
+    guard let name, !name.isEmpty else { return "worker" }
+    return name.split(separator: "-").last.map(String.init) ?? name
+}
+
 /// Branded backdrop for every screen.
 struct StudioBackground: View {
     var body: some View {

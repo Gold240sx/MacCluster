@@ -136,7 +136,7 @@ final class AppModel: ObservableObject {
         guard let s = try? Snapshot.decode(Data(json.utf8)) else { return }
         snapshot = s
         connectedToDashboard = true
-        swapRate = 9_400_000
+        swapRate = role == .worker ? 0 : 9_400_000
         swapAtOpen = s.local.swapUsed + 1_300_000_000
         let now = Date()
         let offMax = Double(s.worker?.offloaded ?? s.hosting?.poolIn ?? 0)

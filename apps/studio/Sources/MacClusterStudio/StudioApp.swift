@@ -109,6 +109,8 @@ struct MainView: View {
                     NavigationLink(value: s) { Label(s.title, systemImage: s.symbol) }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Color.mcBackgroundTop.opacity(0.92))
             .navigationSplitViewColumnWidth(min: 210, ideal: 230)
             .safeAreaInset(edge: .top) { SidebarBrand().padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 4) }
             .safeAreaInset(edge: .bottom) { SidebarStatus().padding(12) }

@@ -230,7 +230,7 @@ struct UnitRow: View {
             Button {
                 move()
             } label: {
-                Label(busy ? "Moving…" : "Move to \(workerName ?? "worker")", systemImage: "arrow.right")
+                Label(busy ? "Moving…" : "Move to \(shortName(workerName))", systemImage: "arrow.right")
                     .lineLimit(1)
             }
             .buttonStyle(.borderedProminent).tint(Color.mcRemote)

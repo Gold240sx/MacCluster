@@ -53,7 +53,7 @@ struct MenuBarView: View {
                 }
                 let movable = Array(s.units.filter { $0.kind == .movable }.prefix(3))
                 if !movable.isEmpty {
-                    section("Can move to \(s.worker?.name ?? "worker")")
+                    section("Can move to \(shortName(s.worker?.name))")
                     ForEach(movable) { u in
                         HStack {
                             Image(systemName: "bolt.horizontal.fill").foregroundStyle(Color.mcRemote)
