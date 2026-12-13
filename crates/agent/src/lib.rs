@@ -376,6 +376,8 @@ struct SyncState {
     open: HashMap<String, Workspace>,
     written: u64,
     deleted: u64,
+    /// Last manifest, checked against what was written at commit.
+    manifest: Option<Vec<mc_protocol::FileEntry>>,
 }
 
 impl SyncState {
@@ -386,6 +388,7 @@ impl SyncState {
             open: HashMap::new(),
             written: 0,
             deleted: 0,
+            manifest: None,
         }
     }
 
@@ -407,6 +410,7 @@ impl SyncState {
             Ok(match msg {
                 Message::SyncManifest { workspace, files } => {
                     let (paths, deleted) = self.ws(&workspace)?.plan(&files)?;
+                    self.manifest = Some(files);
                     self.written = 0;
                     self.deleted = deleted;
                     Some(Message::SyncNeed { paths })
@@ -429,10 +433,15 @@ impl SyncState {
                     None
                 }
                 Message::SyncCommit { workspace } => {
-                    self.ws(&workspace)?.commit()?;
+                    let manifest = self.manifest.take().unwrap_or_default();
+                    let ws = self.ws(&workspace)?;
+                    ws.commit()?;
+                    let mismatched = ws.verify(&manifest);
                     Some(Message::SyncDone {
                         written: self.written,
                         deleted: self.deleted,
+                        snapshot: mc_sync::snapshot_id(&manifest),
+                        mismatched,
                     })
                 }
                 Message::Cancel { .. } => None,

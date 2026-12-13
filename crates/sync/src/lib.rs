@@ -224,6 +224,20 @@ fn walk(
     Ok(())
 }
 
+/// Short id of an exact file set: SHA-256 over every path and content hash.
+pub fn snapshot_id(files: &[FileEntry]) -> String {
+    let mut v: Vec<&FileEntry> = files.iter().collect();
+    v.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut ctx = digest::Context::new(&digest::SHA256);
+    for f in v {
+        ctx.update(f.path.as_bytes());
+        ctx.update(&[0]);
+        ctx.update(f.hash.as_bytes());
+        ctx.update(b"\n");
+    }
+    hex::encode(ctx.finish())
+}
+
 /// Describe one file, or `None` if it vanished.
 pub fn entry_for(filter: &Filter, path: &Path) -> Result<Option<FileEntry>> {
     let Some(rel) = filter.rel(path) else {
@@ -452,6 +466,17 @@ impl Workspace {
 
     pub fn commit(&self) -> Result<()> {
         self.save()
+    }
+
+    /// Paths in `files` whose content here doesn't match the manifest.
+    pub fn verify(&self, files: &[FileEntry]) -> Vec<String> {
+        files
+            .iter()
+            .filter(|f| {
+                self.state.get(&f.path) != Some(&f.hash) || !self.root.join(&f.path).is_file()
+            })
+            .map(|f| f.path.clone())
+            .collect()
     }
 }
 

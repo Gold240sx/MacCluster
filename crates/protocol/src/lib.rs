@@ -147,6 +147,13 @@ pub enum Message {
     SyncDone {
         written: u64,
         deleted: u64,
+        /// Id of the exact file set the worker now holds.
+        #[serde(default)]
+        snapshot: String,
+        /// Paths whose content on the worker doesn't match the manifest
+        /// (edited on the client while syncing).
+        #[serde(default)]
+        mismatched: Vec<String>,
     },
     /// First message on a connection that should become a raw TCP tunnel
     /// to `localhost:port` on the agent's Mac.

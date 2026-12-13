@@ -103,92 +103,52 @@ pub async fn dev(home: &Path, args: DevArgs) -> Result<i32> {
         }
     });
 
-    // 1. Initial sync.
+    // 1. Sync, then check the worker holds exactly what we scanned. Files
+    // edited while we were sending show up as mismatches; sync again until
+    // the worker matches, so a run never starts on a stale or mixed tree.
     let started = Instant::now();
     eprintln!("mc: syncing {} to {worker_name}...", root.display());
     let filter = Arc::new(std::sync::Mutex::new(filter));
-    let f2 = filter.clone();
     let cache = mc_security::default_home()
         .join("cache")
         .join(format!("{workspace}.json"));
-    let cache2 = cache.clone();
-    let files = tokio::task::spawn_blocking(move || {
-        let mut last = Instant::now();
-        mc_sync::scan_progress(&f2.lock().unwrap(), Some(&cache2), &mut |n, b| {
-            if last.elapsed() >= Duration::from_secs(2) {
-                last = Instant::now();
-                eprintln!("mc: scanning... {n} files ({})", human(b));
-            }
-        })
-    })
-    .await??;
-    let sizes: std::collections::HashMap<String, u64> =
-        files.iter().map(|f| (f.path.clone(), f.size)).collect();
+    let mut round = 0;
+    let (files, snapshot) = loop {
+        round += 1;
+        let r = sync_round(&filter, &cache, &out, &mut inbox, &workspace, &worker_name).await?;
+        if r.mismatched.is_empty() {
+            eprintln!(
+                "mc: {} files ({}) in sync; sent {} changed ({}), removed {}, in {:.1}s",
+                r.files.len(),
+                human(r.files.iter().map(|f| f.size).sum()),
+                r.written,
+                human(r.sent_bytes),
+                r.deleted,
+                started.elapsed().as_secs_f64()
+            );
+            break (r.files, r.snapshot);
+        }
+        if round >= 5 {
+            bail!(
+                "{} files kept changing while syncing (e.g. {}); not running on a half-updated copy. Try again once they settle, or add them to .mcignore",
+                r.mismatched.len(),
+                r.mismatched[0]
+            );
+        }
+        eprintln!(
+            "mc: {} files changed while syncing; syncing again so the worker has the latest",
+            r.mismatched.len()
+        );
+    };
+    eprintln!(
+        "mc: {worker_name} has exactly this Mac's files: snapshot {}{}",
+        &snapshot[..12.min(snapshot.len())],
+        git_label(filter.lock().unwrap().root())
+    );
     let synced: HashMap<String, String> = files
         .iter()
         .map(|f| (f.path.clone(), f.hash.clone()))
         .collect();
-    let total_bytes: u64 = files.iter().map(|f| f.size).sum();
-    let file_count = files.len();
-    out.send(Message::SyncManifest {
-        workspace: workspace.clone(),
-        files,
-    })
-    .await?;
-    let need = match expect(&mut inbox).await? {
-        Message::SyncNeed { paths } => paths,
-        other => bail!("unexpected reply to sync: {other:?}"),
-    };
-    let need_bytes: u64 = need.iter().filter_map(|p| sizes.get(p)).sum();
-    if !need.is_empty() {
-        eprintln!(
-            "mc: sending {} changed files ({}) to {worker_name}",
-            need.len(),
-            human(need_bytes)
-        );
-    }
-    if need_bytes > 1 << 30 {
-        eprintln!(
-            "mc: biggest folders being sent (add any the dev server doesn't need to .mcignore):"
-        );
-        for (dir, size) in biggest_dirs(&need, &sizes, 8) {
-            eprintln!("mc:   {:>9}  {dir}", human(size));
-        }
-    }
-    let mut sent_bytes = 0u64;
-    let send_started = Instant::now();
-    let mut last = Instant::now();
-    for rel in &need {
-        let abs = filter.lock().unwrap().root().join(rel);
-        sent_bytes += put_file(&out, &workspace, rel, &abs).await?;
-        if last.elapsed() >= Duration::from_secs(2) {
-            last = Instant::now();
-            let rate = sent_bytes as f64 / send_started.elapsed().as_secs_f64().max(0.1);
-            let left = need_bytes.saturating_sub(sent_bytes) as f64 / rate.max(1.0);
-            eprintln!(
-                "mc: sent {} of {} ({}%), {}/s, about {}s left",
-                human(sent_bytes),
-                human(need_bytes),
-                sent_bytes * 100 / need_bytes.max(1),
-                human(rate as u64),
-                left.round()
-            );
-        }
-    }
-    out.send(Message::SyncCommit {
-        workspace: workspace.clone(),
-    })
-    .await?;
-    let (written, deleted) = match expect(&mut inbox).await? {
-        Message::SyncDone { written, deleted } => (written, deleted),
-        other => bail!("unexpected reply to sync: {other:?}"),
-    };
-    eprintln!(
-        "mc: {file_count} files ({}) in sync; sent {written} changed ({}), removed {deleted}, in {:.1}s",
-        human(total_bytes),
-        human(sent_bytes),
-        started.elapsed().as_secs_f64()
-    );
 
     // 2. Keep syncing.
     let _watcher = if args.no_watch {
@@ -258,7 +218,12 @@ pub async fn dev(home: &Path, args: DevArgs) -> Result<i32> {
                     Stream::Stdout => { stdout.write_all(data.as_bytes())?; stdout.flush()?; }
                     Stream::Stderr => { stderr.write_all(data.as_bytes())?; stderr.flush()?; }
                 },
-                Some(Ok(Some(Message::Exit { code, .. }))) => return Ok(if cancelled { 130 } else { code.unwrap_or(1) }),
+                Some(Ok(Some(Message::Exit { code, .. }))) => {
+                    if args.no_watch {
+                        report_changes_since(&filter, &cache, &snapshot).await;
+                    }
+                    return Ok(if cancelled { 130 } else { code.unwrap_or(1) });
+                }
                 Some(Ok(Some(Message::Error { message, .. }))) => eprintln!("mc: {message}"),
                 Some(Ok(Some(_))) => {}
                 Some(Ok(None)) | None => bail!("connection to {target} closed"),
@@ -431,6 +396,197 @@ fn watch(
         }
     });
     Ok(debouncer)
+}
+
+struct Round {
+    files: Vec<mc_protocol::FileEntry>,
+    snapshot: String,
+    written: u64,
+    deleted: u64,
+    sent_bytes: u64,
+    mismatched: Vec<String>,
+}
+
+/// One scan, manifest, upload and commit.
+async fn sync_round(
+    filter: &Arc<std::sync::Mutex<Filter>>,
+    cache: &Path,
+    out: &mpsc::Sender<Message>,
+    inbox: &mut mpsc::Receiver<Result<Option<Message>>>,
+    workspace: &str,
+    worker_name: &str,
+) -> Result<Round> {
+    let (f2, cache2) = (filter.clone(), cache.to_path_buf());
+    let files = tokio::task::spawn_blocking(move || {
+        let mut last = Instant::now();
+        mc_sync::scan_progress(&f2.lock().unwrap(), Some(&cache2), &mut |n, b| {
+            if last.elapsed() >= Duration::from_secs(2) {
+                last = Instant::now();
+                eprintln!("mc: scanning... {n} files ({})", human(b));
+            }
+        })
+    })
+    .await??;
+    let sizes: HashMap<String, u64> = files.iter().map(|f| (f.path.clone(), f.size)).collect();
+    out.send(Message::SyncManifest {
+        workspace: workspace.into(),
+        files: files.clone(),
+    })
+    .await?;
+    let need = match expect(inbox).await? {
+        Message::SyncNeed { paths } => paths,
+        other => bail!("unexpected reply to sync: {other:?}"),
+    };
+    let need_bytes: u64 = need.iter().filter_map(|p| sizes.get(p)).sum();
+    if !need.is_empty() {
+        eprintln!(
+            "mc: sending {} changed files ({}) to {worker_name}",
+            need.len(),
+            human(need_bytes)
+        );
+    }
+    if need_bytes > 1 << 30 {
+        eprintln!(
+            "mc: biggest folders being sent (add any the dev server doesn't need to .mcignore):"
+        );
+        for (dir, size) in biggest_dirs(&need, &sizes, 8) {
+            eprintln!("mc:   {:>9}  {dir}", human(size));
+        }
+    }
+    let mut sent_bytes = 0u64;
+    let send_started = Instant::now();
+    let mut last = Instant::now();
+    for rel in &need {
+        let abs = filter.lock().unwrap().root().join(rel);
+        match put_file(out, workspace, rel, &abs).await {
+            Ok(n) => sent_bytes += n,
+            // Deleted since the scan: the check below catches it.
+            Err(_) if !abs.exists() => {}
+            Err(e) => return Err(e),
+        }
+        if last.elapsed() >= Duration::from_secs(2) {
+            last = Instant::now();
+            let rate = sent_bytes as f64 / send_started.elapsed().as_secs_f64().max(0.1);
+            let left = need_bytes.saturating_sub(sent_bytes) as f64 / rate.max(1.0);
+            eprintln!(
+                "mc: sent {} of {} ({}%), {}/s, about {}s left",
+                human(sent_bytes),
+                human(need_bytes),
+                sent_bytes * 100 / need_bytes.max(1),
+                human(rate as u64),
+                left.round()
+            );
+        }
+    }
+    out.send(Message::SyncCommit {
+        workspace: workspace.into(),
+    })
+    .await?;
+    let (written, deleted, snapshot, mut mismatched) = match expect(inbox).await? {
+        Message::SyncDone {
+            written,
+            deleted,
+            snapshot,
+            mismatched,
+        } => (written, deleted, snapshot, mismatched),
+        other => bail!("unexpected reply to sync: {other:?}"),
+    };
+    // An older agent doesn't verify: fall back to our own snapshot id.
+    let snapshot = if snapshot.is_empty() {
+        mc_sync::snapshot_id(&files)
+    } else {
+        snapshot
+    };
+    // Anything edited after the scan also counts, even if it was never sent.
+    let (f3, cache3) = (filter.clone(), cache.to_path_buf());
+    let now = tokio::task::spawn_blocking(move || {
+        mc_sync::scan_cached(&f3.lock().unwrap(), Some(&cache3))
+    })
+    .await??;
+    if mc_sync::snapshot_id(&now) != mc_sync::snapshot_id(&files) {
+        mismatched.extend(changed_paths(&files, &now));
+    }
+    mismatched.sort();
+    mismatched.dedup();
+    Ok(Round {
+        files,
+        snapshot,
+        written,
+        deleted,
+        sent_bytes,
+        mismatched,
+    })
+}
+
+/// Paths that differ between two scans.
+fn changed_paths(a: &[mc_protocol::FileEntry], b: &[mc_protocol::FileEntry]) -> Vec<String> {
+    let am: HashMap<&str, &str> = a
+        .iter()
+        .map(|f| (f.path.as_str(), f.hash.as_str()))
+        .collect();
+    let bm: HashMap<&str, &str> = b
+        .iter()
+        .map(|f| (f.path.as_str(), f.hash.as_str()))
+        .collect();
+    let mut v: Vec<String> = am
+        .iter()
+        .filter(|(p, h)| bm.get(*p) != Some(*h))
+        .map(|(p, _)| p.to_string())
+        .collect();
+    v.extend(
+        bm.keys()
+            .filter(|p| !am.contains_key(*p))
+            .map(|p| p.to_string()),
+    );
+    v
+}
+
+/// " (git 1a2b3c4 + 3 uncommitted changes)", or "" outside git.
+fn git_label(root: &Path) -> String {
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    let Some(head) = git(&["rev-parse", "--short", "HEAD"]) else {
+        return String::new();
+    };
+    let dirty = git(&["status", "--porcelain"])
+        .map(|s| s.lines().count())
+        .unwrap_or(0);
+    if dirty == 0 {
+        format!(" (git {head}, clean)")
+    } else {
+        format!(" (git {head} + {dirty} uncommitted changes)")
+    }
+}
+
+/// After a finished run, say if the project changed while it ran.
+async fn report_changes_since(
+    filter: &Arc<std::sync::Mutex<Filter>>,
+    cache: &Path,
+    snapshot: &str,
+) {
+    let (f, c) = (filter.clone(), cache.to_path_buf());
+    let Ok(Ok(now)) =
+        tokio::task::spawn_blocking(move || mc_sync::scan_cached(&f.lock().unwrap(), Some(&c)))
+            .await
+    else {
+        return;
+    };
+    let id = mc_sync::snapshot_id(&now);
+    if id != snapshot {
+        eprintln!(
+            "mc: note: files changed while this ran. These results are for snapshot {}, not the latest (now {}). Run again to test the current files.",
+            &snapshot[..12.min(snapshot.len())],
+            &id[..12]
+        );
+    }
 }
 
 /// Rescan the whole project and send what differs from the last scan.

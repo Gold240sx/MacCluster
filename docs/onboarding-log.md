@@ -224,3 +224,21 @@ on an Intel worker.
 Limit: tests started from Xcode's own ⌘U can't be redirected. Only terminal
 and agent runs (Claude Code, Cursor) go through the shims.
 ➡️ Onboarding should check Xcode on the worker and offer to install runtimes.
+
+## 16. Never test stale files
+
+Michael's requirement: projects change constantly while agents work on them,
+so every remote test or build must run on exactly the current files.
+How `mc dev`, `mc auto` and the shims guarantee it:
+1. Before every run: scan (hash cache, so only edited files are re-read),
+   send what differs, and commit.
+2. The worker checks every file against the manifest's SHA-256. It also
+   rescans locally. Anything edited mid-sync is re-sent, up to 5 rounds. If
+   files keep changing, it refuses to run on a half-updated copy.
+3. Output names the exact snapshot:
+   `mc: Michaels-iMac has exactly this Mac's files: snapshot 17834cbb26ea (git e92c84c + 2 uncommitted changes)`.
+4. Test and build runs don't pick up edits mid-run, so results stay
+   consistent. If files changed while it ran, the end says so:
+   `mc: note: files changed while this ran. These results are for snapshot …, not the latest … Run again to test the current files.`
+Dev servers (`mc dev` with watching) keep syncing live instead.
+➡️ The app should show the snapshot on every result and offer "re-run on latest".
