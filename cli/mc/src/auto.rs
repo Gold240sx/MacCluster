@@ -36,6 +36,7 @@ pub fn classify(tool: &str, args: &[String], cwd: &Path) -> Route {
     let (kind, rest): (&str, &[&str]) = match (tool, a.as_slice()) {
         (_, ["run" | "run-script", s, rest @ ..]) => (s, rest),
         ("npm", [s @ ("test" | "start" | "t"), rest @ ..]) => (s, rest),
+        ("npm", ["exec", bin, rest @ ..]) => return classify_bin(bin, rest, cwd),
         ("npm", _) => return Route::Local,
         ("bun", ["test", rest @ ..]) => ("test", rest),
         ("bun", _) => return Route::Local,

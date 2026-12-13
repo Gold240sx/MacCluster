@@ -11,7 +11,7 @@
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Debug, Clone)]
@@ -146,6 +146,73 @@ fn package_manager_call(args: &str) -> Option<(String, Vec<String>)> {
         }
     }
     None
+}
+
+/// Tools mc knows how to run on the worker through `<pm> exec <bin> ...`.
+const MOVABLE_BINS: &[&str] = &[
+    "next",
+    "vite",
+    "astro",
+    "vitest",
+    "jest",
+    "playwright",
+    "tsc",
+    "eslint",
+    "tsx",
+];
+
+/// `node .../node_modules/.bin/next dev --turbo` -> ("next", ["dev", "--turbo"]).
+fn bin_call(args: &str) -> Option<(String, Vec<String>)> {
+    let words: Vec<&str> = args.split_whitespace().collect();
+    for (i, w) in words.iter().enumerate().take(3) {
+        let base = w
+            .rsplit('/')
+            .next()
+            .unwrap_or(w)
+            .trim_end_matches(".js")
+            .trim_end_matches(".mjs");
+        if MOVABLE_BINS.contains(&base) {
+            return Some((
+                base.to_string(),
+                words[i + 1..].iter().map(|s| s.to_string()).collect(),
+            ));
+        }
+    }
+    None
+}
+
+/// The project's package manager, from the lockfile nearest `dir`.
+fn package_manager_for(dir: &Path) -> &'static str {
+    for d in dir.ancestors() {
+        if d.join("pnpm-lock.yaml").exists() || d.join("pnpm-workspace.yaml").exists() {
+            return "pnpm";
+        }
+        if d.join("yarn.lock").exists() {
+            return "yarn";
+        }
+        if d.join("bun.lockb").exists() || d.join("bun.lock").exists() {
+            return "bun";
+        }
+        if d.join("package-lock.json").exists() {
+            return "npm";
+        }
+    }
+    "npm"
+}
+
+/// How to start this process again on the worker: (tool, args) for
+/// `mc auto`, or None if mc can't tell. This decides "can move".
+pub fn move_command(args: &str, cwd: Option<&Path>) -> Option<(String, Vec<String>)> {
+    if let Some((t, a)) = package_manager_call(args) {
+        return is_routable(&a).then_some((t, a));
+    }
+    let (bin, rest) = bin_call(args)?;
+    let pm = cwd.map(package_manager_for).unwrap_or("npm");
+    let mut a = vec!["exec".to_string(), bin];
+    a.extend(rest);
+    // Only if auto-routing would really send it to the worker.
+    let route = crate::auto::classify(pm, &a, cwd.unwrap_or(Path::new(".")));
+    (route != crate::auto::Route::Local).then_some((pm.to_string(), a))
 }
 
 fn is_dev_like(args: &str) -> bool {
@@ -443,6 +510,17 @@ pub fn units() -> Vec<Unit> {
             }
             app_rows.insert(name.clone(), units.len());
         }
+        // "Can move" only if Move will really work.
+        let mut kind = kind;
+        let move_cmd = if kind == Kind::Movable {
+            let c = move_command(&args, cwd_of(pid).as_deref());
+            if c.is_none() {
+                kind = Kind::Restartable;
+            }
+            c
+        } else {
+            None
+        };
         // node/java/python all look alike: say what they are and who started them.
         let name = if is_app(&args) {
             name
@@ -460,7 +538,7 @@ pub fn units() -> Vec<Unit> {
         };
         let (name, hint) = match kind {
             Kind::Movable => (
-                package_manager_call(&args)
+                move_cmd
                     .map(|(t, a)| format!("{t} {}", a.join(" ")))
                     .unwrap_or_else(|| name.clone()),
                 format!(
@@ -472,6 +550,10 @@ pub fn units() -> Vec<Unit> {
             ),
             Kind::Local if args.contains(".app/") => (name, "App: has to stay on this Mac.".into()),
             Kind::Local => (name, "Has to stay on this Mac.".into()),
+            Kind::Restartable if hint.is_empty() => (
+                name,
+                "Dev process mc can't restart on the worker. Stop it and start it with `mc dev` (or through the shims) to run it there.".into(),
+            ),
             Kind::Restartable => (name, hint),
             Kind::Stoppable => (
                 build_daemon(&args).unwrap_or("Build daemon").to_string(),
@@ -593,14 +675,10 @@ pub struct MovePlan {
 
 pub fn plan_move(pid: u32) -> Result<MovePlan> {
     let args = out("ps", &["-ww", "-o", "args=", "-p", &pid.to_string()]);
-    let (tool, targs) = package_manager_call(args.trim()).context("only dev servers, test runners and watchers started with pnpm, npm, yarn or bun can be moved for now")?;
-    if !is_routable(&targs) {
-        bail!(
-            "`{tool} {}` isn't a dev server, test run or watcher",
-            targs.join(" ")
-        );
-    }
     let cwd = cwd_of(pid).context("couldn't find which folder it was started in")?;
+    let (tool, targs) = move_command(args.trim(), Some(&cwd)).context(
+        "mc can't tell how to start this on the worker (it moves pnpm/npm/yarn/bun scripts and next, vite, astro, vitest, jest, playwright, tsc, eslint, tsx)",
+    )?;
     let ports = listening_ports(&descendants(pid));
     let log = mc_security::default_home().join("logs").join(format!(
         "{}-{}.log",
@@ -753,6 +831,33 @@ mod tests {
         assert!(package_manager_call("/Applications/Cursor.app/Contents/MacOS/Cursor").is_none());
         assert!(is_routable(&["dev".into()]));
         assert!(!is_routable(&["install".into()]));
+    }
+
+    #[test]
+    fn dev_binaries_get_a_move_command() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("pnpm-lock.yaml"), "").unwrap();
+        let c = move_command(
+            "node /x/apps/web/node_modules/.bin/../next/dist/bin/next dev --turbo",
+            Some(d.path()),
+        );
+        assert_eq!(
+            c,
+            Some((
+                "pnpm".into(),
+                vec!["exec".into(), "next".into(), "dev".into(), "--turbo".into()]
+            ))
+        );
+        assert_eq!(
+            move_command("/usr/local/bin/pnpm dev", Some(d.path())),
+            Some(("pnpm".into(), vec!["dev".into()]))
+        );
+        // A process title like "next-server (v16)" can't be restarted.
+        assert_eq!(move_command("next-server (v16.0.1)", Some(d.path())), None);
+        assert_eq!(
+            move_command("/usr/local/bin/pnpm install", Some(d.path())),
+            None
+        );
     }
 
     #[test]
