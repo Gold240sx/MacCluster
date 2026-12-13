@@ -80,6 +80,16 @@
   </section>
 
   <section class="panel" style="margin-bottom:14px">
+    <h2>SSD wear from swapping</h2>
+    <div class="sub">The MacBook's SSD is soldered to the board. Every byte written to swap wears it, and it can't be replaced.</div>
+    <div class="hero" style="margin:12px 0 0">
+      <div><div class="label">Swap written since boot</div><div class="big" id="w-boot">–</div><div class="sub" id="w-bootsub">&nbsp;</div></div>
+      <div><div class="label">Written while this page is open</div><div class="big" id="w-session">–</div><div class="sub" id="w-sessionsub">&nbsp;</div></div>
+      <div><div class="label">SSD lifetime</div><div class="big" id="w-life">–</div><div class="sub" id="w-lifesub">&nbsp;</div></div>
+    </div>
+  </section>
+
+  <section class="panel" style="margin-bottom:14px">
     <h2>What's using <span id="lname2">this Mac</span>'s memory</h2>
     <div class="sub">Memory includes compressed and swapped pages. Dev servers, test runners and watchers can move to the iMac; running apps can't.</div>
     <div id="movemsg" class="sub" style="margin-top:8px;color:var(--remote)"></div>
@@ -139,7 +149,7 @@ async function moveUnit(pid, btn) {
     document.getElementById('movemsg').textContent = r.message;
   } catch (e) { document.getElementById('movemsg').textContent = 'Move failed: ' + e; }
 }
-let firstSwap = null, prev = null;
+let firstSwap = null, prev = null, firstOut = null, firstT = null;
 
 function machine(title, m, extra) {
   if (!m || !m.total) return `<h2>${esc(title)}</h2><div class="empty">Not connected</div>`;
@@ -251,6 +261,36 @@ async function tick() {
     `<tr><td>Pool in <span class="sub">(holding for other Macs)</span></td><td class="num">0 MB</td><td class="num remote">${W ? fmt(pin) : '–'}</td><td class="num"></td></tr>` +
     `<tr><td>Pool out <span class="sub">(held by other Macs)</span></td><td class="num remote">${fmt(off)}</td><td class="num">${W ? '0 MB' : '–'}</td><td class="num"></td></tr>` +
     `<tr><td><b>Own load</b></td><td class="num"><b>${fmt(used(L) + off)}</b></td><td class="num"><b>${W ? fmt(Math.max(0, used(M) - pin)) : '–'}</b></td><td class="num"></td></tr>`;
+
+  const wr = s.wear || {};
+  if (L.swapped_out) {
+    const days = Math.max(wr.uptime_secs || 0, 1) / 86400;
+    document.getElementById('w-boot').innerHTML = big(L.swapped_out);
+    document.getElementById('w-bootsub').textContent = wr.uptime_secs ? `over ${days < 1 ? Math.round(days * 24) + ' hours' : days.toFixed(1) + ' days'} · about ${fmt(L.swapped_out / days)} a day` : '';
+    if (firstOut === null) { firstOut = L.swapped_out; firstT = Date.now(); }
+    const sess = L.swapped_out - firstOut, mins = (Date.now() - firstT) / 60000;
+    document.getElementById('w-session').innerHTML = big(sess);
+    document.getElementById('w-sessionsub').textContent = mins >= 1 ? `in ${Math.round(mins)} min · ${fmt(sess / mins * 60)} an hour at this rate` : 'measuring…';
+  } else {
+    document.getElementById('w-boot').textContent = '–';
+    document.getElementById('w-bootsub').textContent = 'macOS only';
+  }
+  if (wr.ssd) {
+    const pu = wr.ssd.percent_used;
+    document.getElementById('w-life').innerHTML = pu == null ? big(wr.ssd.data_written) : `${pu}<small>% used</small>`;
+    document.getElementById('w-life').className = 'big' + (pu != null && pu >= 50 ? ' bad' : '');
+    document.getElementById('w-lifesub').textContent = `${fmt(wr.ssd.data_written)} written in total` +
+      (wr.ssd.power_on_hours ? ` over ${Math.round(wr.ssd.power_on_hours / 24)} days powered on` : '') +
+      (() => {
+        const onDays = (wr.ssd.power_on_hours || 0) / 24, upDays = (wr.uptime_secs || 0) / 86400;
+        if (!L.swapped_out || onDays < 1 || upDays <= 0) return '';
+        const share = (L.swapped_out / upDays) / (wr.ssd.data_written / onDays) * 100;
+        return ` · swap now writes ~${Math.round(share)}% of its usual daily volume`;
+      })();
+  } else {
+    document.getElementById('w-life').textContent = '–';
+    document.getElementById('w-lifesub').innerHTML = wr.smartctl_missing ? 'Install <code>smartmontools</code> (<code>brew install smartmontools</code>) to see lifetime wear' : 'Not available';
+  }
 
   document.getElementById('lname2').textContent = s.local_name;
   const label = { movable: 'can move', restartable: 'can restart', local: 'stays here' };

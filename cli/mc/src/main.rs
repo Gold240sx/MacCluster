@@ -4,6 +4,7 @@ mod dev;
 mod guard;
 mod procs;
 mod ui;
+mod wear;
 
 use clap::{Parser, Subcommand};
 use mc_protocol::{Message, RunRequest, Stream};

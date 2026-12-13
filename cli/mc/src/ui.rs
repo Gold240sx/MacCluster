@@ -34,6 +34,8 @@ struct Snapshot {
     local: MemoryStats,
     /// What's using this Mac's memory, grouped and classified.
     units: Vec<crate::procs::Unit>,
+    /// SSD wear from swapping on this Mac.
+    wear: crate::wear::Wear,
     /// Result of the last "Move to worker" request.
     last_move: Option<String>,
     worker: Option<WorkerView>,
@@ -60,13 +62,35 @@ pub async fn ui(home: &Path, args: UiArgs) -> Result<i32> {
         ..Default::default()
     }));
     tokio::spawn(poll(home.to_path_buf(), args.on.clone(), me, state.clone()));
-    // Refresh the process list less often than memory: it's more work.
+    // Refresh the process list and SSD figures less often than memory.
     let st = state.clone();
     tokio::spawn(async move {
+        let mut n = 0u32;
         loop {
             if let Ok(u) = tokio::task::spawn_blocking(crate::procs::units).await {
                 st.lock().unwrap().units = u;
             }
+            // smartctl once a minute; swap and uptime every pass.
+            let swapped_out = st.lock().unwrap().local.swapped_out;
+            let full = n.is_multiple_of(12);
+            if let Ok(mut w) = tokio::task::spawn_blocking(move || {
+                if full {
+                    crate::wear::read(swapped_out)
+                } else {
+                    crate::wear::read_light()
+                }
+            })
+            .await
+            {
+                let mut g = st.lock().unwrap();
+                w.swap_written = swapped_out;
+                if !full {
+                    w.ssd = g.wear.ssd.clone();
+                    w.smartctl_missing = g.wear.smartctl_missing;
+                }
+                g.wear = w;
+            }
+            n += 1;
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
     });
