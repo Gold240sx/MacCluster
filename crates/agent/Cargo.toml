@@ -1,0 +1,21 @@
+[package]
+name = "mc-agent"
+description = "Worker agent that runs jobs on behalf of other Macs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mc-core.workspace = true
+mc-protocol.workspace = true
+mc-transport.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
+
+[[bin]]
+name = "mc-agent"
+path = "src/main.rs"

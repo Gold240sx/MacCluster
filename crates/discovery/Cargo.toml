@@ -1,0 +1,10 @@
+[package]
+name = "mc-discovery"
+description = "Bonjour/mDNS discovery of MacCluster agents on the LAN"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true

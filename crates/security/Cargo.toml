@@ -1,0 +1,10 @@
+[package]
+name = "mc-security"
+description = "Machine identity, pairing codes and trust store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true

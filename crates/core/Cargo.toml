@@ -1,0 +1,12 @@
+[package]
+name = "mc-core"
+description = "Shared domain types: machines, jobs, resources"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mc-protocol.workspace = true
+serde.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/protocol",
+    "crates/core",
+    "crates/transport",
+    "crates/discovery",
+    "crates/security",
+    "crates/agent",
+    "cli/mc",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4", features = ["derive"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+mc-protocol = { path = "crates/protocol" }
+mc-core = { path = "crates/core" }
+mc-transport = { path = "crates/transport" }
+mc-discovery = { path = "crates/discovery" }
+mc-security = { path = "crates/security" }
