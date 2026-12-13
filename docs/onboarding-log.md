@@ -242,3 +242,20 @@ How `mc dev`, `mc auto` and the shims guarantee it:
    `mc: note: files changed while this ran. These results are for snapshot …, not the latest … Run again to test the current files.`
 Dev servers (`mc dev` with watching) keep syncing live instead.
 ➡️ The app should show the snapshot on every result and offer "re-run on latest".
+
+## 17. Restarting the agent after an update
+
+Observed: after `scripts/install.sh worker`, starting `mc-agent` failed
+with "Address already in use (os error 48)", because the old agent was still
+running in another terminal. Also, `git pull` said "Already up to date"
+because the iMac was still on an older branch.
+Fix: `install.sh worker` now installs mc-agent as a LaunchAgent
+(`com.maccluster.agent`, KeepAlive, starts at login, PATH from the
+installing shell so jobs find node, pnpm and Xcode). It stops any copy that
+was started by hand, restarts the service and prints the pairing code. The
+log is in `~/Library/Application Support/MacCluster/logs/agent.log`.
+`MC_NO_SERVICE=1` keeps the old manual behaviour.
+➡️ The app's worker setup should be a single "Make this Mac a worker"
+switch that owns the service. Updates must restart it automatically.
+Watch for a Local Network prompt for mc-agent the first time it runs as a
+service.
