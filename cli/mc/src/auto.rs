@@ -325,9 +325,13 @@ pub async fn auto(home: &Path, tool: String, args: Vec<String>) -> Result<i32> {
             (k.starts_with("TEST_RUNNER_") || k.starts_with("SIMCTL_CHILD_"))
                 .then(|| format!("{k}={v}"))
         }));
-        let mut command = vec![tool.clone()];
-        command.extend(args.clone());
-        (command, 1)
+        if tool == "xcodebuild" {
+            (xcodebuild_command(&args), 0)
+        } else {
+            let mut command = vec![tool.clone()];
+            command.extend(args.clone());
+            (command, 1)
+        }
     };
     let (ports, no_watch) = match &route {
         Route::Dev(p) => (p.iter().map(u16::to_string).collect(), false),
@@ -335,7 +339,11 @@ pub async fn auto(home: &Path, tool: String, args: Vec<String>) -> Result<i32> {
     };
     eprintln!(
         "mc: running `{tool} {}` on {worker}{} (MC_LOCAL=1 to run here)",
-        command[shown..].join(" "),
+        if shown == 0 {
+            args.join(" ")
+        } else {
+            command[shown..].join(" ")
+        },
         if ports.is_empty() {
             String::new()
         } else {
@@ -358,6 +366,59 @@ pub async fn auto(home: &Path, tool: String, args: Vec<String>) -> Result<i32> {
         Err(e) if moving => move_failed(&tool, &args, &format!("{e:#}")),
         other => other,
     }
+}
+
+/// `xcodebuild test` on a worker, made reliable for a Mac that isn't the
+/// one you develop on:
+/// - resolve packages in a separate step first (resolving and building in
+///   one run can crash xcodebuild on a fresh checkout);
+/// - skip the macro/plugin "trust" prompts, which can't be answered on a
+///   headless worker (you already trusted them on your own Mac).
+fn xcodebuild_command(args: &[String]) -> Vec<String> {
+    let mut resolve = vec!["-resolvePackageDependencies".to_string()];
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if matches!(
+            a.as_str(),
+            "-project"
+                | "-workspace"
+                | "-scheme"
+                | "-clonedSourcePackagesDirPath"
+                | "-derivedDataPath"
+        ) {
+            if let Some(v) = it.next() {
+                resolve.push(a.clone());
+                resolve.push(v.clone());
+            }
+        }
+    }
+    let mut test: Vec<String> = args.to_vec();
+    for flag in [
+        "-skipMacroValidation",
+        "-skipPackagePluginValidation",
+        "-disableAutomaticPackageResolution",
+    ] {
+        if !test.iter().any(|a| a == flag) {
+            test.push(flag.into());
+        }
+    }
+    let q = |v: &[String]| {
+        v.iter()
+            .map(|a| format!("'{}'", a.replace('\'', "'\\''")))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    vec![
+        "sh".into(),
+        "-c".into(),
+        format!(
+            "echo 'mc: resolving Swift packages on '\"$(hostname -s)\" >&2; \
+             xcodebuild {} -skipPackagePluginValidation -skipMacroValidation >\"${{TMPDIR:-/tmp}}/mc-resolve.log\" 2>&1 || {{ cat \"${{TMPDIR:-/tmp}}/mc-resolve.log\" >&2; exit 1; }}; \
+             exec xcodebuild {}",
+            q(&resolve),
+            q(&test)
+        ),
+    ]
 }
 
 /// A move didn't work: explain why, then run the tool here again.
@@ -488,6 +549,40 @@ mod tests {
         assert_eq!(r("xcodebuild", &["-scheme", "Zude", "build"]), Route::Local);
         assert_eq!(r("xcodebuild", &["-showsdks"]), Route::Local);
         assert_eq!(r("swift", &["test"]), Route::Job);
+        let cmd = xcodebuild_command(
+            &[
+                "test",
+                "-project",
+                "zude.xcodeproj",
+                "-scheme",
+                "Zude",
+                "-destination",
+                "platform=macOS",
+            ]
+            .map(String::from),
+        );
+        assert!(cmd[2].contains(
+            "xcodebuild '-resolvePackageDependencies' '-project' 'zude.xcodeproj' '-scheme' 'Zude'"
+        ));
+        assert!(cmd[2].contains("'platform=macOS' '-skipMacroValidation'"));
+        // The script really runs both steps, with arguments intact.
+        let d = tempfile::tempdir().unwrap();
+        let fake = d.path().join("xcodebuild");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\nfor a in \"$@\"; do printf '[%s]' \"$a\"; done; echo\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", d.path().display(), std::env::var("PATH").unwrap());
+        let out = std::process::Command::new(&cmd[0])
+            .args(&cmd[1..])
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("[test][-project][zude.xcodeproj][-scheme][Zude][-destination][platform=macOS][-skipMacroValidation]"), "{stdout}");
         assert_eq!(r("swift", &["build"]), Route::Local);
         assert_eq!(r("pnpm", &["--version"]), Route::Local);
         assert_eq!(r("bun", &["index.ts"]), Route::Local);

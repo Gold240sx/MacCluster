@@ -302,3 +302,30 @@ logic lives in Rust and is served as JSON (`/api`), so Studio can reuse it.
   log. They show in a sticky footer bar so a move never looks stuck.
 ➡️ SwiftUI port: the same fields drive a bottom progress strip and the
 process list.
+
+## 21. Zude `xcodebuild test` on the worker
+
+What happened on the first runs on the iMac:
+1. `xcode-select` pointed at the Command Line Tools. Fixed by selecting
+   Xcode.app (see 19).
+2. A fresh package checkout plus build in one `xcodebuild test` crashed
+   xcodebuild itself (NSInvalidArgumentException in IDESwiftPackageCore,
+   "count of array (16) differs from count of index set (15)").
+   Workaround: `-resolvePackageDependencies` as its own step first.
+3. Then: "Macro PerceptionMacros must be enabled". On a headless worker
+   nobody can answer Xcode's macro and plugin trust prompts.
+Built in: `xcodebuild test` through the shims (or `mc auto xcodebuild …`)
+now runs on the worker as (a) resolve packages quietly, showing the log only
+on failure, then (b) `xcodebuild … -skipMacroValidation
+-skipPackagePluginValidation -disableAutomaticPackageResolution`.
+DerivedData stays in the worker's default location, keyed by the workspace
+path, so later runs are incremental.
+➡️ Worker onboarding: explain that macros and plugins you trusted on your
+Mac run on the worker without asking again.
+
+## Pitch data point
+
+Michael, after the first remote `pnpm build` of Business Dash (turbo, 19
+packages): "it was WAYYY faster than running internally with my mbp
+struggling for resources and slowing down everything." The 2019 Intel iMac
+beat the M1 Pro, because the M1 Pro was out of memory and swapping.
