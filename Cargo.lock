@@ -629,6 +629,8 @@ dependencies = [
  "mc-sync",
  "mc-transport",
  "notify-debouncer-mini",
+ "serde",
+ "serde_json",
  "tokio",
  "uuid",
 ]

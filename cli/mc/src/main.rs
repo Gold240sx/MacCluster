@@ -1,5 +1,6 @@
 use anyhow::{anyhow, bail, Context, Result};
 mod dev;
+mod ui;
 
 use clap::{Parser, Subcommand};
 use mc_protocol::{Message, RunRequest, Stream};
@@ -55,6 +56,8 @@ enum Command {
     /// Sync this project to another Mac, run a dev server or other long job
     /// there, keep syncing your edits, and forward its ports to this Mac.
     Dev(dev::DevArgs),
+    /// Live dashboard: how much of this Mac's memory load the worker carries.
+    Ui(ui::UiArgs),
 }
 
 #[tokio::main]
@@ -75,6 +78,7 @@ async fn real_main() -> Result<i32> {
         Command::Machines { wait } => machines(&home, wait).await,
         Command::Pair { machine, code } => pair(&home, &machine, code).await,
         Command::Dev(args) => dev::dev(&home, args).await,
+        Command::Ui(args) => ui::ui(&home, args).await,
         Command::Run {
             on,
             cwd,

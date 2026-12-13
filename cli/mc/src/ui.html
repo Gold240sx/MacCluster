@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MacCluster</title>
+<style>
+  :root {
+    --bg: #0e1014; --panel: #161922; --line: #262a36; --text: #e7e9ee; --muted: #8a90a2;
+    --local: #5b8cff; --remote: #2fd3a0; --compress: #b48cff; --wired: #ffb454; --cache: #3a4152; --swap: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 28px 24px 48px; }
+  header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 22px; }
+  h1 { font-size: 18px; font-weight: 600; margin: 0; letter-spacing: .2px; }
+  .pill { display: inline-flex; gap: 8px; align-items: center; padding: 5px 12px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 12px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--remote); box-shadow: 0 0 8px var(--remote); }
+  .dot.off { background: var(--swap); box-shadow: 0 0 8px var(--swap); }
+  .hero { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 14px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
+  .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .6px; }
+  .big { font-size: 38px; font-weight: 650; font-variant-numeric: tabular-nums; margin-top: 4px; }
+  .big small { font-size: 16px; font-weight: 500; color: var(--muted); margin-left: 4px; }
+  .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .remote { color: var(--remote); } .local { color: var(--local); } .bad { color: var(--swap); }
+  .pool { margin-bottom: 14px; }
+  .bar { display: flex; height: 30px; border-radius: 8px; overflow: hidden; background: #0b0d11; margin-top: 12px; }
+  .bar > div { height: 100%; transition: width .6s ease; }
+  .poolbar { height: 44px; gap: 3px; background: transparent; }
+  .poolbar .side { display: flex; height: 100%; border-radius: 8px; overflow: hidden; background: #0b0d11; }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px; color: var(--muted); font-size: 12px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+  .machines { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px; }
+  .row { display: flex; justify-content: space-between; margin-top: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .row b { color: var(--text); font-weight: 550; }
+  .swapbar { height: 8px; margin-top: 6px; }
+  h2 { font-size: 14px; font-weight: 600; margin: 0 0 4px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; font-variant-numeric: tabular-nums; }
+  td, th { text-align: left; padding: 8px 6px; border-top: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  td.num, th.num { text-align: right; }
+  td.cmd { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; max-width: 520px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .empty { color: var(--muted); padding: 14px 0 4px; }
+  canvas { width: 100%; height: 160px; display: block; margin-top: 10px; }
+  .err { margin-bottom: 14px; border-color: #5a2a2a; color: #ffb3b3; display: none; }
+  @media (max-width: 760px) { .hero, .machines { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>MacCluster</h1>
+    <span class="pill"><span id="dot" class="dot off"></span><span id="link">connecting…</span></span>
+  </header>
+
+  <div id="err" class="panel err"></div>
+
+  <section class="hero">
+    <div class="panel">
+      <div class="label">Pool out → <span id="wname">worker</span></div>
+      <div class="big remote" id="offloaded">–</div>
+      <div class="sub">MacBook work running in the iMac's memory</div>
+    </div>
+    <div class="panel">
+      <div class="label"><span id="lname">This Mac</span> swap in use</div>
+      <div class="big" id="swap">–</div>
+      <div class="sub" id="swapdelta">&nbsp;</div>
+    </div>
+    <div class="panel">
+      <div class="label">Pool in use</div>
+      <div class="big" id="pool">–</div>
+      <div class="sub" id="poolsub">&nbsp;</div>
+    </div>
+  </section>
+
+  <section class="panel" style="margin-bottom:14px">
+    <h2>Both Macs</h2>
+    <table id="compare"></table>
+    <div class="sub" style="margin-top:8px">Used = app + wired + compressed. Pool in is memory a Mac holds for other Macs; pool out is its own work held by other Macs. Own load = used − pool in + pool out: what this Mac's work really takes.</div>
+  </section>
+
+  <section class="panel pool">
+    <h2>Shared memory pool</h2>
+    <div class="sub">Both Macs' RAM to scale. Blue is your MacBook's own work; green is MacBook work running on the iMac.</div>
+    <div class="bar poolbar" id="poolbar"></div>
+    <div class="legend">
+      <span><i style="background:var(--local)"></i>MacBook in use</span>
+      <span><i style="background:var(--remote)"></i>Offloaded from MacBook</span>
+      <span><i style="background:#3d4458"></i>iMac's own use</span>
+      <span><i style="background:#0b0d11;border:1px solid var(--line)"></i>Free or cache</span>
+    </div>
+  </section>
+
+  <section class="machines">
+    <div class="panel" id="m-local"></div>
+    <div class="panel" id="m-remote"></div>
+  </section>
+
+  <section class="panel" style="margin-bottom:14px">
+    <h2>Last 10 minutes</h2>
+    <div class="legend" style="margin-top:2px">
+      <span><i style="background:var(--swap)"></i>MacBook swap</span>
+      <span><i style="background:var(--remote)"></i>Carried by iMac</span>
+    </div>
+    <canvas id="chart"></canvas>
+  </section>
+
+  <section class="panel">
+    <h2>Jobs on <span id="wname2">worker</span></h2>
+    <div id="jobs"></div>
+  </section>
+</main>
+<script>
+const GB = 1 << 30;
+const fmt = b => b >= GB ? (b / GB).toFixed(b >= 10 * GB ? 0 : 1) + ' GB' : Math.round(b / (1 << 20)) + ' MB';
+const big = b => { const [n, u] = fmt(b).split(' '); return `${n}<small>${u}</small>`; };
+const used = m => m.app + m.wired + m.compressed;
+const dur = s => s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const history = [];
+let firstSwap = null;
+
+function machine(title, m, extra) {
+  if (!m || !m.total) return `<h2>${esc(title)}</h2><div class="empty">Not connected</div>`;
+  const seg = (v, c) => `<div style="width:${(v / m.total * 100).toFixed(2)}%;background:${c}"></div>`;
+  const pressure = m.pressure_free_pct == null ? '' :
+    `<div class="row"><span>Memory free (macOS)</span><b class="${m.pressure_free_pct < 20 ? 'bad' : ''}">${m.pressure_free_pct}%</b></div>`;
+  const swapPct = m.swap_total ? m.swap_used / m.swap_total * 100 : 0;
+  return `<h2>${esc(title)} <span class="sub">· ${fmt(m.total)} RAM</span></h2>
+    <div class="bar">${seg(m.app, 'var(--local)')}${seg(m.wired, 'var(--wired)')}${seg(m.compressed, 'var(--compress)')}${seg(m.cached, 'var(--cache)')}</div>
+    <div class="legend">
+      <span><i style="background:var(--local)"></i>App ${fmt(m.app)}</span>
+      <span><i style="background:var(--wired)"></i>Wired ${fmt(m.wired)}</span>
+      <span><i style="background:var(--compress)"></i>Compressed ${fmt(m.compressed)}</span>
+      <span><i style="background:var(--cache)"></i>Cache ${fmt(m.cached)}</span>
+    </div>
+    <div class="row"><span>Swap</span><b class="${m.swap_used > GB ? 'bad' : ''}">${fmt(m.swap_used)} of ${fmt(m.swap_total)}</b></div>
+    <div class="bar swapbar"><div style="width:${swapPct.toFixed(1)}%;background:var(--swap)"></div></div>
+    ${pressure}${extra || ''}`;
+}
+
+function draw() {
+  const c = document.getElementById('chart'), dpr = devicePixelRatio || 1;
+  const w = c.clientWidth, h = c.clientHeight;
+  c.width = w * dpr; c.height = h * dpr;
+  const g = c.getContext('2d'); g.scale(dpr, dpr); g.clearRect(0, 0, w, h);
+  if (history.length < 2) return;
+  const max = Math.max(GB, ...history.map(p => Math.max(p.swap, p.off))) * 1.15;
+  const x = i => i / (300 - 1) * w + (w - history.length / 300 * w);
+  const y = v => h - v / max * (h - 10);
+  g.strokeStyle = '#262a36'; g.lineWidth = 1; g.fillStyle = '#8a90a2'; g.font = '11px -apple-system, system-ui';
+  for (let k = 1; k <= 3; k++) { const v = max / 3 * k; g.beginPath(); g.moveTo(0, y(v)); g.lineTo(w, y(v)); g.stroke(); g.fillText(fmt(v), 4, y(v) + 12); }
+  const line = (key, color, fill) => {
+    g.beginPath(); history.forEach((p, i) => i ? g.lineTo(x(i), y(p[key])) : g.moveTo(x(i), y(p[key])));
+    if (fill) { g.lineTo(x(history.length - 1), h); g.lineTo(x(0), h); g.closePath(); g.fillStyle = color + '33'; g.fill(); }
+    else { g.strokeStyle = color; g.lineWidth = 2; g.stroke(); }
+  };
+  line('off', '#2fd3a0', true);
+  g.beginPath(); history.forEach((p, i) => i ? g.lineTo(x(i), y(p.off)) : g.moveTo(x(i), y(p.off))); g.strokeStyle = '#2fd3a0'; g.lineWidth = 2; g.stroke();
+  line('swap', '#ff6b6b', false);
+}
+
+async function tick() {
+  let s;
+  try { s = await (await fetch('/api')).json(); } catch { document.getElementById('link').textContent = 'mc ui stopped'; return; }
+  const L = s.local, W = s.worker;
+  document.getElementById('lname').textContent = s.local_name;
+  const err = document.getElementById('err');
+  err.style.display = s.error ? 'block' : 'none'; err.textContent = s.error || '';
+  document.getElementById('dot').className = 'dot' + (W ? '' : ' off');
+  document.getElementById('link').textContent = W ? `${W.name} · ${W.link} · ${W.address}` : 'worker not connected';
+  const name = W ? W.name : 'worker';
+  document.getElementById('wname').textContent = name; document.getElementById('wname2').textContent = name;
+
+  const off = W ? W.offloaded : 0;
+  document.getElementById('offloaded').innerHTML = big(off);
+  document.getElementById('swap').innerHTML = big(L.swap_used);
+  document.getElementById('swap').className = 'big' + (L.swap_used > GB ? ' bad' : '');
+  if (firstSwap === null) firstSwap = L.swap_used;
+  const d = L.swap_used - firstSwap;
+  document.getElementById('swapdelta').textContent = Math.abs(d) < 64 << 20 ? 'about the same as when this page opened' :
+    `${d < 0 ? '↓' : '↑'} ${fmt(Math.abs(d))} since this page opened`;
+
+  const total = L.total + (W ? W.memory.total : 0);
+  const inUse = used(L) + (W ? used(W.memory) : 0);
+  document.getElementById('pool').innerHTML = big(inUse);
+  document.getElementById('poolsub').textContent = `of ${fmt(total)} across ${W ? 2 : 1} Mac${W ? 's' : ''}`;
+
+  const pct = v => (v / total * 100).toFixed(2) + '%';
+  let bar = `<div class="side" style="width:${pct(L.total)}"><div style="width:${(used(L) / L.total * 100).toFixed(2)}%;background:var(--local)"></div></div>`;
+  if (W) {
+    const M = W.memory, own = Math.max(0, used(M) - off);
+    bar += `<div class="side" style="width:${pct(M.total)}"><div style="width:${(off / M.total * 100).toFixed(2)}%;background:var(--remote)"></div><div style="width:${(own / M.total * 100).toFixed(2)}%;background:#3d4458"></div></div>`;
+  }
+  document.getElementById('poolbar').innerHTML = bar;
+
+  document.getElementById('m-local').innerHTML = machine(s.local_name, L);
+  document.getElementById('m-remote').innerHTML = machine(name, W && W.memory,
+    W ? `<div class="row"><span>Carrying for ${esc(s.local_name)}</span><b class="remote">${fmt(off)}</b></div>` : '');
+
+  const cell = (m, f, cls) => m && m.total ? `<td class="num ${cls || ''}">${f(m)}</td>` : '<td class="num">–</td>';
+  const M = W && W.memory, pin = W ? W.pool_in : 0;
+  const rows = [
+    ['Physical memory', m => fmt(m.total)],
+    ['Used', m => fmt(used(m)) + ` <span class="sub">(${Math.round(used(m) / m.total * 100)}%)</span>`],
+    ['Cached files', m => fmt(m.cached)],
+    ['Free', m => fmt(m.free)],
+    ['Swap used', m => fmt(m.swap_used), m => m.swap_used > GB ? 'bad' : ''],
+  ];
+  document.getElementById('compare').innerHTML =
+    `<tr><th></th><th class="num">${esc(s.local_name)}</th><th class="num">${esc(name)}</th><th class="num">Pool total</th></tr>` +
+    rows.map(([label, f, c]) => {
+      const sum = W ? f(Object.fromEntries(Object.keys(L).map(k => [k, (L[k] || 0) + (M[k] || 0)]))) : '–';
+      return `<tr><td>${label}</td>${cell(L, f, c && c(L))}${cell(M, f, M && c && c(M))}<td class="num">${sum}</td></tr>`;
+    }).join('') +
+    `<tr><td>Pool in <span class="sub">(holding for other Macs)</span></td><td class="num">0 MB</td><td class="num remote">${W ? fmt(pin) : '–'}</td><td class="num"></td></tr>` +
+    `<tr><td>Pool out <span class="sub">(held by other Macs)</span></td><td class="num remote">${fmt(off)}</td><td class="num">${W ? '0 MB' : '–'}</td><td class="num"></td></tr>` +
+    `<tr><td><b>Own load</b></td><td class="num"><b>${fmt(used(L) + off)}</b></td><td class="num"><b>${W ? fmt(Math.max(0, used(M) - pin)) : '–'}</b></td><td class="num"></td></tr>`;
+
+  const jobs = W ? W.jobs : [];
+  document.getElementById('jobs').innerHTML = jobs.length ? `<table><tr><th>Command</th><th>From</th><th>Workspace</th><th class="num">Processes</th><th class="num">Memory</th><th class="num">Running</th></tr>${
+    jobs.map(j => `<tr><td class="cmd" title="${esc(j.program)}">${esc(j.program)}</td><td>${esc(j.client)}</td><td>${esc((j.workspace || '–').replace(/-[0-9a-f]{8}$/, ''))}</td><td class="num">${j.processes}</td><td class="num remote">${fmt(j.memory)}</td><td class="num">${dur(j.running_secs)}</td></tr>`).join('')}</table>`
+    : `<div class="empty">Nothing running there yet. Start something with <code>mc run</code> or <code>mc dev</code>.</div>`;
+
+  history.push({ swap: L.swap_used, off }); if (history.length > 300) history.shift();
+  draw();
+}
+tick(); setInterval(tick, 2000); addEventListener('resize', draw);
+</script>
+</body>
+</html>

@@ -4,7 +4,7 @@
 //! in the handshake so old and new builds can refuse each other cleanly.
 
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+pub use uuid::Uuid;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -46,6 +46,37 @@ pub struct RunRequest {
     /// Working directory on the worker, relative to the job workspace.
     pub cwd: Option<String>,
     pub env: Vec<(String, String)>,
+}
+
+/// Memory picture of one Mac. Bytes throughout.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryStats {
+    pub total: u64,
+    /// App memory (anonymous, not compressed).
+    pub app: u64,
+    pub wired: u64,
+    /// Memory held by the compressor.
+    pub compressed: u64,
+    /// File cache that can be reclaimed.
+    pub cached: u64,
+    pub free: u64,
+    pub swap_used: u64,
+    pub swap_total: u64,
+    /// macOS "memory free percentage" (higher is better), if known.
+    pub pressure_free_pct: Option<u8>,
+}
+
+/// A job running on an agent, for dashboards.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobStats {
+    pub job_id: Uuid,
+    pub client: String,
+    pub program: String,
+    pub workspace: Option<String>,
+    /// Resident memory of the job and every process it started.
+    pub memory: u64,
+    pub processes: u32,
+    pub running_secs: u64,
 }
 
 /// One file in a sync manifest. Paths are relative and use `/`.
@@ -117,6 +148,12 @@ pub enum Message {
         port: u16,
     },
     ForwardReady,
+    /// Ask an agent for its memory and running jobs.
+    Stats,
+    StatsReply {
+        memory: MemoryStats,
+        jobs: Vec<JobStats>,
+    },
     Run(RunRequest),
     Output {
         job_id: Uuid,

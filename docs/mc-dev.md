@@ -46,3 +46,13 @@ your asdf or nvm setup loaded). Check with:
 ```sh
 mc run -- sh -c "node -v; pnpm -v"
 ```
+
+## Watch it work: `mc ui`
+
+```sh
+mc ui
+```
+
+Opens a live dashboard showing both Macs' memory, swap and cache, how much
+of the MacBook's work the iMac is holding (pool out / pool in), and every job
+running there.

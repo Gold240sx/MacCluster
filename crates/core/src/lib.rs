@@ -58,3 +58,149 @@ fn total_memory() -> Option<u64> {
 pub fn format_gb(bytes: u64) -> String {
     format!("{} GB", (bytes as f64 / 1_073_741_824.0).round() as u64)
 }
+
+pub use mc_protocol::MemoryStats;
+
+/// Current memory picture of this Mac.
+pub fn memory_stats() -> MemoryStats {
+    if cfg!(target_os = "macos") {
+        macos_memory().unwrap_or_default()
+    } else {
+        linux_memory().unwrap_or_default()
+    }
+}
+
+fn run_out(cmd: &str, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new(cmd).args(args).output().ok()?;
+    String::from_utf8(out.stdout).ok()
+}
+
+fn macos_memory() -> Option<MemoryStats> {
+    let total = total_memory()?;
+    let vm = run_out("/usr/bin/vm_stat", &[])?;
+    let page: u64 = vm
+        .lines()
+        .next()?
+        .split("page size of ")
+        .nth(1)?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()?;
+    let get = |key: &str| -> u64 {
+        vm.lines()
+            .find(|l| l.starts_with(key))
+            .and_then(|l| l.split(':').nth(1))
+            .and_then(|v| v.trim().trim_end_matches('.').parse::<u64>().ok())
+            .unwrap_or(0)
+            * page
+    };
+    let wired = get("Pages wired down");
+    let compressed = get("Pages occupied by compressor");
+    let cached = get("File-backed pages");
+    let purgeable = get("Pages purgeable");
+    let free = get("Pages free") + get("Pages speculative");
+    let internal = get("Anonymous pages");
+    let app = internal.saturating_sub(purgeable);
+    let (swap_used, swap_total) =
+        parse_swapusage(&run_out("/usr/sbin/sysctl", &["-n", "vm.swapusage"]).unwrap_or_default());
+    let pressure_free_pct = run_out("/usr/sbin/sysctl", &["-n", "kern.memorystatus_level"])
+        .and_then(|s| s.trim().parse().ok());
+    Some(MemoryStats {
+        total,
+        app,
+        wired,
+        compressed,
+        cached,
+        free,
+        swap_used,
+        swap_total,
+        pressure_free_pct,
+    })
+}
+
+/// Parse `total = 13312.00M  used = 12294.50M  free = 1017.50M`.
+fn parse_swapusage(s: &str) -> (u64, u64) {
+    let field = |name: &str| -> u64 {
+        s.split(&format!("{name} = "))
+            .nth(1)
+            .and_then(|r| r.split_whitespace().next())
+            .map(|v| {
+                let (num, unit) = v.split_at(v.len().saturating_sub(1));
+                let n: f64 = num.parse().unwrap_or(0.0);
+                let mult = match unit {
+                    "G" => 1u64 << 30,
+                    "M" => 1 << 20,
+                    "K" => 1 << 10,
+                    _ => 1,
+                };
+                (n * mult as f64) as u64
+            })
+            .unwrap_or(0)
+    };
+    (field("used"), field("total"))
+}
+
+fn linux_memory() -> Option<MemoryStats> {
+    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let get = |k: &str| -> u64 {
+        info.lines()
+            .find(|l| l.starts_with(k))
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0)
+            * 1024
+    };
+    let total = get("MemTotal:");
+    let free = get("MemFree:");
+    let cached = get("Cached:") + get("Buffers:");
+    let swap_total = get("SwapTotal:");
+    let swap_used = swap_total.saturating_sub(get("SwapFree:"));
+    Some(MemoryStats {
+        total,
+        app: total.saturating_sub(free + cached),
+        wired: 0,
+        compressed: 0,
+        cached,
+        free,
+        swap_used,
+        swap_total,
+        pressure_free_pct: Some((get("MemAvailable:") * 100 / total.max(1)) as u8),
+    })
+}
+
+/// Resident memory and process count of each process group.
+pub fn group_memory() -> std::collections::HashMap<u32, (u64, u32)> {
+    let mut m = std::collections::HashMap::new();
+    if let Some(out) = run_out("ps", &["-axo", "pgid=,rss="]) {
+        for line in out.lines() {
+            let mut it = line.split_whitespace();
+            if let (Some(g), Some(r)) = (it.next(), it.next()) {
+                if let (Ok(g), Ok(r)) = (g.parse::<u32>(), r.parse::<u64>()) {
+                    let e = m.entry(g).or_insert((0, 0));
+                    e.0 += r * 1024;
+                    e.1 += 1;
+                }
+            }
+        }
+    }
+    m
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn swapusage_parses() {
+        let (used, total) = super::parse_swapusage(
+            "total = 13312.00M  used = 12294.50M  free = 1017.50M  (encrypted)",
+        );
+        assert_eq!(total, 13312 << 20);
+        assert_eq!(used, (12294.5 * 1048576.0) as u64);
+    }
+
+    #[test]
+    fn this_machine_reports_memory() {
+        let m = super::memory_stats();
+        assert!(m.total > 0);
+    }
+}

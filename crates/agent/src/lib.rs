@@ -20,6 +20,7 @@ pub struct Agent {
     pub home: PathBuf,
     /// Where synced projects live on this Mac.
     pub workspaces: PathBuf,
+    jobs: Jobs,
     trust: Mutex<TrustStore>,
     pairing: Mutex<PairingCode>,
     /// Called with each new pairing code so it can be shown to the user.
@@ -45,6 +46,7 @@ impl Agent {
             machine,
             home,
             workspaces,
+            jobs: Jobs::default(),
             trust: Mutex::new(trust),
             pairing: Mutex::new(pairing),
             on_code,
@@ -129,7 +131,7 @@ impl Agent {
             }
         });
 
-        let mut sync = SyncState::new(self.workspaces.clone());
+        let mut sync = SyncState::new(self.workspaces.clone(), self.jobs.clone());
         while let Some(msg) = inbox.recv().await {
             if let Message::Pair { proof } = msg {
                 let reply = self.pair(&client, &client_fp, &proof)?;
@@ -147,7 +149,7 @@ impl Agent {
             match msg {
                 Message::Run(req) => {
                     tracing::info!(client = %client.name, job = %req.job_id, program = %req.program, workspace = ?req.workspace, "running job");
-                    run_job(req, &mut inbox, &mut wr, &mut sync).await?;
+                    run_job(req, &client.name, &mut inbox, &mut wr, &mut sync).await?;
                 }
                 other => {
                     if let Some(reply) = sync.handle(other) {
@@ -196,6 +198,7 @@ impl Agent {
 /// Run one job, streaming its output, until it exits or the client cancels.
 async fn run_job<W>(
     req: RunRequest,
+    client: &str,
     inbox: &mut mpsc::Receiver<Message>,
     wr: &mut W,
     sync: &mut SyncState,
@@ -225,6 +228,12 @@ where
         (None, None) => Ok(dirs_home().unwrap_or_else(|| PathBuf::from("/"))),
     };
     let spawned = cwd.and_then(|dir| {
+        if !dir.is_dir() {
+            anyhow::bail!(
+                "working folder {} does not exist on this Mac",
+                dir.display()
+            );
+        }
         cmd.current_dir(&dir);
         cmd.spawn().map_err(Into::into)
     });
@@ -251,6 +260,7 @@ where
         }
     };
     let pid = child.id();
+    let _registered = sync.jobs.register(&req, client, pid);
     let (tx, mut rx) = mpsc::channel::<(Stream, String)>(64);
     tokio::spawn(pump(
         child.stdout.take().unwrap(),
@@ -292,8 +302,75 @@ where
     Ok(())
 }
 
-/// Per-connection sync state: the workspaces this client has opened.
+/// Jobs running on this agent, for `Stats`.
+#[derive(Clone, Default)]
+struct Jobs(Arc<Mutex<HashMap<mc_protocol::Uuid, RunningJob>>>);
+
+struct RunningJob {
+    client: String,
+    program: String,
+    workspace: Option<String>,
+    pgid: Option<u32>,
+    started: std::time::Instant,
+}
+
+/// Removes a job from the registry when dropped.
+struct Registered(Jobs, mc_protocol::Uuid);
+
+impl Drop for Registered {
+    fn drop(&mut self) {
+        self.0 .0.lock().unwrap().remove(&self.1);
+    }
+}
+
+impl Jobs {
+    fn register(&self, req: &RunRequest, client: &str, pid: Option<u32>) -> Registered {
+        let program = std::iter::once(req.program.as_str())
+            .chain(req.args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.0.lock().unwrap().insert(
+            req.job_id,
+            RunningJob {
+                client: client.to_string(),
+                program,
+                workspace: req.workspace.clone(),
+                pgid: pid,
+                started: std::time::Instant::now(),
+            },
+        );
+        Registered(self.clone(), req.job_id)
+    }
+
+    fn snapshot(&self) -> Vec<mc_protocol::JobStats> {
+        let groups = mc_core::group_memory();
+        let jobs = self.0.lock().unwrap();
+        let mut v: Vec<_> = jobs
+            .iter()
+            .map(|(id, j)| {
+                let (memory, processes) = j
+                    .pgid
+                    .and_then(|g| groups.get(&g).copied())
+                    .unwrap_or((0, 0));
+                mc_protocol::JobStats {
+                    job_id: *id,
+                    client: j.client.clone(),
+                    program: j.program.chars().take(200).collect(),
+                    workspace: j.workspace.clone(),
+                    memory,
+                    processes,
+                    running_secs: j.started.elapsed().as_secs(),
+                }
+            })
+            .collect();
+        v.sort_by_key(|j| std::cmp::Reverse(j.memory));
+        v
+    }
+}
+
+/// Per-connection state: the workspaces this client has opened.
 struct SyncState {
+    jobs: Jobs,
     dir: PathBuf,
     open: HashMap<String, Workspace>,
     written: u64,
@@ -301,8 +378,9 @@ struct SyncState {
 }
 
 impl SyncState {
-    fn new(dir: PathBuf) -> Self {
+    fn new(dir: PathBuf, jobs: Jobs) -> Self {
         Self {
+            jobs,
             dir,
             open: HashMap::new(),
             written: 0,
@@ -357,6 +435,10 @@ impl SyncState {
                     })
                 }
                 Message::Cancel { .. } => None,
+                Message::Stats => Some(Message::StatsReply {
+                    memory: mc_core::memory_stats(),
+                    jobs: self.jobs.snapshot(),
+                }),
                 other => Some(Message::Error {
                     job_id: None,
                     message: format!("unexpected message: {other:?}"),

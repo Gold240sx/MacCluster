@@ -80,3 +80,25 @@ and grouping helper processes by app.
 Built and tested here (Linux, then CI on Intel and Apple Silicon Mac
 runners). Not yet tried on the real Macs. Steps to try are in
 [mc-dev.md](mc-dev.md); results get recorded here.
+
+## 6. Live dashboard (`mc ui`)
+
+Asked for: a UI showing how much of the MacBook's memory the iMac takes on,
+with physical memory, used, cached files and swap for both Macs, and
+**pool in / pool out**.
+
+`mc ui` serves a page at `http://localhost:7421` and refreshes every 2 s:
+
+- **Pool out**: memory of jobs this Mac started on the worker.
+- **Pool in**: memory the worker holds for other Macs.
+- **Own load** = used − pool in + pool out: what each Mac's own work really takes.
+- Side-by-side table (physical, used, cached, free, swap, pool in/out),
+  a to-scale bar of both Macs' RAM, per-Mac breakdowns, a 10-minute chart of
+  MacBook swap vs. memory carried by the iMac, and the list of jobs.
+
+Measured with job process-group RSS on the worker (the worker isn't
+swapping, so RSS is close to the real footprint) and `vm_stat`,
+`sysctl vm.swapusage` and `kern.memorystatus_level` on each Mac.
+
+➡️ This is the first piece of the Studio app: the same data should power
+the menu-bar item and main window.

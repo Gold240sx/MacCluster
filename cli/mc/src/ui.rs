@@ -1,0 +1,161 @@
+//! `mc ui`: a live dashboard in the browser showing how much of this Mac's
+//! memory load the worker is carrying.
+
+use crate::open_paired;
+use anyhow::{bail, Result};
+use clap::Args;
+use mc_protocol::{JobStats, MemoryStats, Message};
+use mc_transport::session::Session;
+use mc_transport::{read_message, write_message};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+const PAGE: &str = include_str!("ui.html");
+
+#[derive(Args)]
+pub struct UiArgs {
+    /// Which paired Mac to show. Optional if only one is paired.
+    #[arg(long)]
+    on: Option<String>,
+    /// Local port for the dashboard.
+    #[arg(long, default_value_t = 7421)]
+    port: u16,
+    /// Don't open the browser.
+    #[arg(long)]
+    no_open: bool,
+}
+
+#[derive(Serialize, Default, Clone)]
+struct Snapshot {
+    local_name: String,
+    local: MemoryStats,
+    worker: Option<WorkerView>,
+    error: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+struct WorkerView {
+    name: String,
+    address: String,
+    link: String,
+    memory: MemoryStats,
+    jobs: Vec<JobStats>,
+    /// Memory of jobs this Mac sent to the worker (this Mac's pool out).
+    offloaded: u64,
+    /// Memory of every job the worker runs for other Macs (its pool in).
+    pool_in: u64,
+}
+
+pub async fn ui(home: &Path, args: UiArgs) -> Result<i32> {
+    let me = mc_core::local_name();
+    let state = Arc::new(Mutex::new(Snapshot {
+        local_name: me.clone(),
+        ..Default::default()
+    }));
+    tokio::spawn(poll(home.to_path_buf(), args.on.clone(), me, state.clone()));
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", args.port)).await?;
+    let url = format!("http://localhost:{}", args.port);
+    eprintln!("mc: dashboard at {url} (Ctrl-C to stop)");
+    if !args.no_open && cfg!(target_os = "macos") {
+        let _ = std::process::Command::new("open").arg(&url).status();
+    }
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (mut sock, _) = accepted?;
+                let state = state.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req.split_whitespace().nth(1).unwrap_or("/");
+                    let (ctype, body) = if path.starts_with("/api") {
+                        let snap = state.lock().unwrap().clone();
+                        ("application/json", serde_json::to_string(&snap).unwrap_or_default())
+                    } else {
+                        ("text/html; charset=utf-8", PAGE.to_string())
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+            _ = tokio::signal::ctrl_c() => return Ok(0),
+        }
+    }
+}
+
+/// Refresh the snapshot every two seconds, reconnecting when needed.
+async fn poll(home: PathBuf, on: Option<String>, me: String, state: Arc<Mutex<Snapshot>>) {
+    let mut conn: Option<Session> = None;
+    loop {
+        let local = tokio::task::spawn_blocking(mc_core::memory_stats)
+            .await
+            .unwrap_or_default();
+        if conn.is_none() {
+            match open_paired(&home, on.clone()).await {
+                Ok(w) => conn = Some(w.session),
+                Err(e) => state.lock().unwrap().error = Some(format!("{e:#}")),
+            }
+        }
+        let mut worker = None;
+        if let Some(s) = conn.as_mut() {
+            match tokio::time::timeout(Duration::from_secs(5), ask(s)).await {
+                Ok(Ok((memory, jobs))) => {
+                    let offloaded = jobs
+                        .iter()
+                        .filter(|j| j.client == me)
+                        .map(|j| j.memory)
+                        .sum();
+                    let pool_in = jobs.iter().map(|j| j.memory).sum();
+                    let link = match s.addr.ip() {
+                        std::net::IpAddr::V4(v4) if v4.is_link_local() => "Thunderbolt Bridge",
+                        std::net::IpAddr::V4(v4) if v4.is_loopback() => "This Mac",
+                        _ => "Network",
+                    };
+                    worker = Some(WorkerView {
+                        name: s.server.name.clone(),
+                        address: s.addr.to_string(),
+                        link: link.into(),
+                        memory,
+                        jobs,
+                        offloaded,
+                        pool_in,
+                    });
+                }
+                Ok(Err(e)) => {
+                    state.lock().unwrap().error = Some(format!("{e:#}"));
+                    conn = None;
+                }
+                Err(_) => {
+                    state.lock().unwrap().error = Some("worker did not answer".into());
+                    conn = None;
+                }
+            }
+        }
+        {
+            let mut st = state.lock().unwrap();
+            st.local = local;
+            if worker.is_some() {
+                st.error = None;
+            }
+            st.worker = worker;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+async fn ask(s: &mut Session) -> Result<(MemoryStats, Vec<JobStats>)> {
+    write_message(&mut s.stream, &Message::Stats).await?;
+    match read_message(&mut s.stream).await? {
+        Some(Message::StatsReply { memory, jobs }) => Ok((memory, jobs)),
+        Some(Message::Error { message, .. }) => bail!("{message}"),
+        other => bail!("unexpected reply: {other:?}"),
+    }
+}
