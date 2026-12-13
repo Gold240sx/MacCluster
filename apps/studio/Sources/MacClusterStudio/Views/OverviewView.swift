@@ -13,7 +13,7 @@ struct OverviewView: View {
         }
     }
 
-    private var controller: some View {
+    @ViewBuilder private var controller: some View {
         let s = model.snapshot
         let w = s.worker
         let off = w?.offloaded ?? 0
