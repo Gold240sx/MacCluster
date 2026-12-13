@@ -1,0 +1,82 @@
+# Setup and onboarding log
+
+An exact record of what it took to get MacCluster running on real hardware,
+what failed, and what each step means for the finished app's installer and
+onboarding flow. Newest entries at the bottom. Keep adding to it.
+
+**Reference setup:** MacBook Pro M1 Pro, 16 GB (client) and 2019 27" iMac,
+6-core i5, 128 GB, macOS 15 / Darwin 24.6 (worker). Thunderbolt cable
+between them. Terminal app on both: Rex Server.
+
+Legend: ✅ worked · ❌ failed · ➡️ onboarding implication
+
+---
+
+## 1. Get the code and toolchain (2026-12-13)
+
+| # | Step | Result | Onboarding implication |
+|---|------|--------|------------------------|
+| 1.1 | `git clone` the repo | ✅ | ➡️ Users won't clone; ship a signed `.pkg`/app instead. |
+| 1.2 | `cargo build` straight after cloning | ❌ `zsh: command not found: cargo` (Rust not installed) | ➡️ Never require Rust. Ship prebuilt universal binaries (arm64 + x86_64). |
+| 1.3 | Install Rust with rustup | ✅ but `cargo` still not found in the same terminal | ➡️ Same lesson: avoid PATH changes that need a new shell. |
+| 1.4 | `source "$HOME/.cargo/env"` or new terminal window | ✅ | — |
+| 1.5 | First build on the iMac: long `cargo:rerun-if-env-changed … CC …` dump | ❌ C build step for the TLS library (aws-lc) failed; real error hidden in the noise | ➡️ Prebuilt binaries remove the need for Xcode Command Line Tools on end-user Macs. |
+| 1.6 | `xcode-select --install`, then rebuild | ✅ (build finished in ~1m 20s on the iMac, ~25–35s on the M1 Pro) | — |
+| 1.7 | Built `main` on the MacBook while the iMac ran the `foundation` branch | ❌ `mc` printed "lands in the Foundation milestone" stubs | ➡️ One version everywhere: the app must check both Macs run compatible versions (protocol version is already exchanged in Hello) and offer to update the other one. |
+| 1.8 | Ran `mc` by name instead of `./target/release/mc` | ❌ `command not found: mc` | ➡️ Installer puts `mc` on PATH (e.g. `/usr/local/bin`) and the app works without a terminal. |
+| 1.9 | `cargo install --path cli/mc` / `crates/agent`, later `scripts/install.sh [worker]` | ✅ | ➡️ Interim install path until there is a `.pkg`. |
+
+## 2. Find each other on the network
+
+| # | Step | Result | Onboarding implication |
+|---|------|--------|------------------------|
+| 2.1 | Start `mc-agent` on the iMac | ✅ printed name, 6 cores, 128 GB, port 7420, pairing code | ➡️ Agent should run as a login item / launchd service, not a terminal window. |
+| 2.2 | `mc machines` on the MacBook | ✅ found `Michaels-iMac` at `169.254.132.52:7420` (Thunderbolt Bridge, self-assigned) | ➡️ Bonjour works over the Thunderbolt Bridge with zero config. Show the link type (Thunderbolt / Ethernet / Wi-Fi) in the UI. |
+| 2.3 | Local Network privacy (macOS 15) | Already allowed for Rex Server on both Macs | ➡️ Onboarding must check and explain the Local Network permission for whichever app launches `mc`; a signed app gets one clear prompt. |
+| 2.4 | `ping` to the iMac's 169.254 address was ambiguous: the MacBook also had a 169.254 route on another interface (reported as en15) | ⚠️ Link-local addresses can exist on several interfaces at once | ➡️ Pin connections to the Thunderbolt interface when it exists, and show which interface is in use. |
+
+## 3. Pair
+
+| # | Step | Result | Onboarding implication |
+|---|------|--------|------------------------|
+| 3.1 | `mc pair 363030` (code passed as the machine) | ❌ usage confusion | ➡️ Pairing should be a guided screen: pick the Mac, type the code shown on it. |
+| 3.2 | `mc pair Michaels-iMac --code …` | ❌ "couldn't find a Mac called Michaels-iMac" although `mc machines` listed it. **Bug:** Bonjour reported the service before its address; `mc` gave up on the first, address-less answer. Fixed: merge addresses and wait for one. | ➡️ Discovery must tolerate partial results. |
+| 3.3 | `mc pair 169.254.132.52:7420 --code …` | ❌ timed out; `nc -vz 169.254.132.52 7420` succeeded | ➡️ A built-in connectivity check that tells "network" from "app blocked" apart is worth having. |
+| 3.4 | Agent log showed `Socket is not connected (os error 57)`; client later saw `TLS handshake … Broken pipe` | ❌ **Cause: macOS Application Firewall on the iMac** cut connections to the new, unsigned `mc-agent` binary (every rebuild counts as a new app) | ➡️ Sign and notarize `mc-agent` with a Developer ID so the firewall remembers it, and have the installer register it with the firewall. Detect this failure and say so (now done in the error message). |
+| 3.5 | `codesign -s - -f ~/.cargo/bin/mc-agent` + `socketfilterfw --add` and `--unblockapp`; checked `--getblockall` is DISABLED | ✅ | ➡️ Automate in the installer (done for now in `scripts/install.sh worker`). Warn when "Block all incoming connections" is on. |
+| 3.6 | `mc pair Michaels-iMac --code <code>` | ✅ "Paired with Michaels-iMac" | — |
+| 3.7 | `mc run -- uname -a` | ✅ ran on the iMac over Thunderbolt (`Darwin Michaels-iMac.local 24.6.0 … x86_64`) | First end-to-end success. |
+
+Notes: the pairing code changes after a successful pairing and after 3 wrong
+tries, so an old code from earlier attempts stops working. ➡️ The UI should
+always show the current code.
+
+## 4. Find what to offload
+
+Commands used on the MacBook:
+
+```sh
+top -l 1 -o mem -n 30 -stats pid,mem,command
+ps -axo rss=,comm= | awk '…group by app…' | sort -rn | head -20
+sysctl vm.swapusage; memory_pressure | tail -1
+ps -axo pid,ppid,rss,command | grep -E '[n]ode|[Z]ude' | sort -k3 -rn | head -25
+```
+
+Findings (swap 12.3 GB of 13.3 GB used, 34% free):
+
+| Process | Footprint | Can it move? |
+|---------|-----------|--------------|
+| Zude (own app, Xcode debug build) | 25 GB, only ~0.5 GB resident: a leak, and the main cause of swap | No (GUI app). Fix the leak; stopping the debug run frees it. |
+| `lldb-rpc-server` | 3.5 GB | No. Freed when debugging stops. |
+| `next dev --turbo` for Business_In_A_Box, plus pool workers | ~6.4 GB | **Yes** → `mc dev`. |
+| ~15 `node` at ~233 MB: duplicate MCP servers (convex ×4, aikido ×2, devspace ×2, …), one set per Cursor/Claude window | ~3.5 GB | Close unused windows; later, could be hosted on the worker. |
+
+➡️ The app should do this analysis itself: a "what's using my memory and
+what could move" screen, using footprint (not RSS) so swapped memory shows up,
+and grouping helper processes by app.
+
+## 5. `mc dev` (offload a dev server)
+
+Built and tested here (Linux, then CI on Intel and Apple Silicon Mac
+runners). Not yet tried on the real Macs. Steps to try are in
+[mc-dev.md](mc-dev.md); results get recorded here.
