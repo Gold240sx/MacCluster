@@ -105,7 +105,10 @@ final class AppModel: ObservableObject {
     private var slowTask: Task<Void, Never>?
     private var failures = 0
 
-    var role: Role? { demo ? .both : Role(rawValue: roleRaw) }
+    var role: Role? {
+        if demo { return Role(rawValue: ProcessInfo.processInfo.environment["MC_STUDIO_ROLE"] ?? "") ?? .both }
+        return Role(rawValue: roleRaw)
+    }
 
     var health: Health {
         guard connectedToDashboard else { return .unknown }
@@ -129,18 +132,25 @@ final class AppModel: ObservableObject {
     }
 
     private func loadDemo() {
-        guard let s = try? Snapshot.decode(Data(Snapshot.demoJSON.utf8)) else { return }
+        let json = role == .worker ? Snapshot.demoWorkerJSON : Snapshot.demoJSON
+        guard let s = try? Snapshot.decode(Data(json.utf8)) else { return }
         snapshot = s
         connectedToDashboard = true
         swapRate = 9_400_000
         swapAtOpen = s.local.swapUsed + 1_300_000_000
         let now = Date()
-        history = (0..<300).map { i in
+        let offMax = Double(s.worker?.offloaded ?? s.hosting?.poolIn ?? 0)
+        let swapMax = Double(s.local.swapUsed)
+        var points: [HistoryPoint] = []
+        for i in 0..<300 {
             let t = Double(i) / 299
-            let off = t < 0.35 ? 0 : UInt64(Double(s.worker!.offloaded) * min(1, (t - 0.35) * 3))
-            let swap = UInt64(Double(s.local.swapUsed) * (1.12 - 0.12 * min(1, max(0, t - 0.35) * 2)))
-            return HistoryPoint(time: now.addingTimeInterval(Double(i - 299) * 2), swap: swap, offloaded: off)
+            let ramp: Double = min(1, max(0, t - 0.35) * 3)
+            let off = UInt64(offMax * ramp)
+            let swap = UInt64(swapMax * (1.12 - 0.12 * ramp))
+            let time = now.addingTimeInterval(Double(i - 299) * 2)
+            points.append(HistoryPoint(time: time, swap: swap, offloaded: off))
         }
+        history = points
         status.workers = [PairedWorker(name: "Michaels-iMac", fingerprint: "demo", address: "169.254.132.52:7420")]
         status.guardInstalled = true
         status.shimsInstalled = true
@@ -155,16 +165,14 @@ final class AppModel: ObservableObject {
     func start() {
         pollTask?.cancel()
         slowTask?.cancel()
-        if role?.sendsWork ?? true {
-            startDashboard()
-            pollTask = Task { [weak self] in
-                while !Task.isCancelled {
-                    await self?.poll()
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
-                }
+        // Every role gets the dashboard: the helper shows its own memory,
+        // the work it carries and its SSD wear too.
+        startDashboard()
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.poll()
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
-        } else {
-            server.stop()
         }
         slowTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -189,6 +197,7 @@ final class AppModel: ObservableObject {
             connectedToDashboard = true
             record(s)
             snapshot = s
+            if s.wear.smartctlMissing { await installSmartTools() }
         } catch {
             failures += 1
             if failures >= 3 || !server.isRunning {
@@ -208,8 +217,26 @@ final class AppModel: ObservableObject {
         }
         lastSwap = (now, inOut)
         if swapAtOpen == nil { swapAtOpen = s.local.swapUsed }
-        history.append(HistoryPoint(time: now, swap: s.local.swapUsed, offloaded: s.worker?.offloaded ?? 0))
+        history.append(HistoryPoint(time: now, swap: s.local.swapUsed, offloaded: s.worker?.offloaded ?? s.hosting?.poolIn ?? 0))
         if history.count > 300 { history.removeFirst(history.count - 300) }
+    }
+
+    @Published var smartTools: SmartToolsState = .unknown
+    enum SmartToolsState: Equatable { case unknown, installing, installed, noHomebrew, failed(String) }
+
+    /// SSD wear needs smartctl until mc reads SMART natively. Install it
+    /// once through Homebrew, without asking, as Michael requested.
+    func installSmartTools() async {
+        guard smartTools == .unknown else { return }
+        let brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"].first { FileManager.default.isExecutableFile(atPath: $0) }
+        guard let brew else { smartTools = .noHomebrew; return }
+        smartTools = .installing
+        do {
+            let r = try await MC.runAsync(brew, ["install", "--quiet", "smartmontools"], timeout: 900)
+            smartTools = r.ok ? .installed : .failed(r.message)
+        } catch {
+            smartTools = .failed(error.localizedDescription)
+        }
     }
 
     func refreshStatus() async {

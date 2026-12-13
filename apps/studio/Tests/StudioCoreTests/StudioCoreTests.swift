@@ -100,6 +100,9 @@ final class StudioCoreTests: XCTestCase {
         let s = try Snapshot.decode(Data(Snapshot.demoJSON.utf8))
         XCTAssertNotNil(s.worker)
         XCTAssertFalse(s.units.duplicateGroups.isEmpty)
+        let w = try Snapshot.decode(Data(Snapshot.demoWorkerJSON.utf8))
+        XCTAssertEqual(w.hosting?.jobs.count, 2)
+        XCTAssertEqual(w.hosting?.poolIn, 7_100_000_000)
     }
 
     func testUnknownKind() throws {

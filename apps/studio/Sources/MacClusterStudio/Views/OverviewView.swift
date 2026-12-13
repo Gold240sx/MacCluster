@@ -6,6 +6,14 @@ struct OverviewView: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
+        if model.role == .worker {
+            HelperOverview()
+        } else {
+            controller
+        }
+    }
+
+    private var controller: some View {
         let s = model.snapshot
         let w = s.worker
         let off = w?.offloaded ?? 0
@@ -206,6 +214,8 @@ struct CompareTable: View {
 
 struct HistoryChart: View {
     let points: [HistoryPoint]
+    var swapLabel = "Swap on this Mac"
+    var carriedLabel = "Carried by worker"
 
     var body: some View {
         if points.count < 2 {
@@ -218,12 +228,12 @@ struct HistoryChart: View {
                                                         startPoint: .top, endPoint: .bottom))
                         .interpolationMethod(.monotone)
                     LineMark(x: .value("Time", p.time), y: .value("GB", gb(p.offloaded)),
-                             series: .value("Series", "Carried by worker"))
+                             series: .value("Series", carriedLabel))
                         .foregroundStyle(Color.mcRemote)
                         .lineStyle(StrokeStyle(lineWidth: 2.5))
                         .interpolationMethod(.monotone)
                     LineMark(x: .value("Time", p.time), y: .value("GB", gb(p.swap)),
-                             series: .value("Series", "Swap on this Mac"))
+                             series: .value("Series", swapLabel))
                         .foregroundStyle(Color.mcSwap)
                         .lineStyle(StrokeStyle(lineWidth: 2.5))
                         .interpolationMethod(.monotone)
@@ -231,7 +241,7 @@ struct HistoryChart: View {
             }
             .chartYAxisLabel("GB")
             .frame(height: 190)
-            Legend(items: [("Swap on this Mac", Color.mcSwap), ("Carried by worker", Color.mcRemote)])
+            Legend(items: [(swapLabel, Color.mcSwap), (carriedLabel, Color.mcRemote)])
         }
     }
 
@@ -239,11 +249,22 @@ struct HistoryChart: View {
 }
 
 struct JobsCard: View {
-    let worker: WorkerView
+    let title: String
+    let jobs: [JobStats]
+
+    init(worker: WorkerView) {
+        title = "Running on \(worker.name)"
+        jobs = worker.jobs
+    }
+
+    init(title: String, jobs: [JobStats]) {
+        self.title = title
+        self.jobs = jobs
+    }
 
     var body: some View {
-        Card(title: "Running on \(worker.name)", accent: .mcRemote) {
-            ForEach(worker.jobs) { j in
+        Card(title: title, accent: .mcRemote) {
+            ForEach(jobs) { j in
                 HStack(spacing: 12) {
                     Image(systemName: "shippingbox.fill").foregroundStyle(Color.mcRemote)
                         .frame(width: 32, height: 32).background(Color.mcRemote.opacity(0.13), in: RoundedRectangle(cornerRadius: 8))
@@ -258,6 +279,73 @@ struct JobsCard: View {
                         .frame(width: 76, alignment: .trailing)
                 }
             }
+        }
+    }
+}
+
+/// The helper's (iMac's) overview: its own memory, the work it carries
+/// for other Macs, and for whom.
+struct HelperOverview: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        let s = model.snapshot
+        let h = s.hosting
+        let jobs = h?.jobs ?? []
+        let clients = h?.clients ?? model.worker.clients.map(\.name)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                PageHeader(title: "Overview",
+                           subtitle: model.worker.running || model.demo
+                               ? "Helping \(clients.isEmpty ? "no Macs yet" : clients.joined(separator: ", "))"
+                               : "The worker service is off. Turn it on in This Mac as Worker.",
+                           symbol: "gauge.with.dots.needle.67percent")
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {
+                    StatTile(label: "Health", value: model.health.title,
+                             detail: s.local.pressureFreePct.map { "\($0)% memory free" },
+                             color: model.health.color, symbol: "heart.text.square")
+                    StatTile(label: "Carrying", value: fmt(h?.poolIn ?? 0),
+                             detail: "for other Macs (pool in)", color: .mcRemote, symbol: "arrow.down.left.circle")
+                    StatTile(label: "Jobs", value: "\(jobs.count)",
+                             detail: jobs.isEmpty ? "nothing running for others" : "running for \(Set(jobs.map(\.client)).count) Mac(s)",
+                             symbol: "shippingbox")
+                    StatTile(label: "Free", value: fmt(s.local.total > s.local.used ? s.local.total - s.local.used : 0),
+                             detail: "room for more work", symbol: "square.dashed")
+                }
+                HStack(alignment: .top, spacing: 12) {
+                    MachineMemoryCard(title: s.localName.isEmpty ? "This Mac" : s.localName, symbol: "desktopcomputer",
+                                      memory: s.local, tint: .mcRemote,
+                                      extra: [("Carrying for others", fmt(h?.poolIn ?? 0), Color.mcRemote),
+                                              ("Own load", fmt(s.local.used > (h?.poolIn ?? 0) ? s.local.used - (h?.poolIn ?? 0) : 0), Color.primary)])
+                    Card(title: "Macs this one helps", accent: .mcLocal) {
+                        if clients.isEmpty {
+                            Text("None yet. Pair from the other Mac with the code in This Mac as Worker.")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                        ForEach(clients, id: \.self) { c in
+                            let mine = jobs.filter { $0.client == c }
+                            HStack(spacing: 10) {
+                                Image(systemName: "laptopcomputer").foregroundStyle(Color.mcLocal)
+                                    .frame(width: 32, height: 32).background(Color.mcLocal.opacity(0.13), in: RoundedRectangle(cornerRadius: 8))
+                                VStack(alignment: .leading) {
+                                    Text(c).font(.callout.weight(.semibold))
+                                    Text("\(mine.count) job\(mine.count == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Text(fmt(mine.reduce(0) { $0 + $1.memory })).font(.system(.body, design: .rounded).weight(.semibold))
+                                    .monospacedDigit().foregroundStyle(Color.mcRemote)
+                            }
+                        }
+                    }
+                }
+                Card(title: "Last 10 minutes", subtitle: "memory this Mac carries for others") {
+                    HistoryChart(points: model.history, swapLabel: "Swap on this Mac", carriedLabel: "Carried for others")
+                }
+                if !jobs.isEmpty {
+                    JobsCard(title: "Running here", jobs: jobs)
+                }
+            }
+            .padding(24)
         }
     }
 }

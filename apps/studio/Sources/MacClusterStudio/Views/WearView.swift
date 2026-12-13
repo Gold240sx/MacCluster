@@ -9,15 +9,20 @@ struct WearView: View {
         let wear = model.snapshot.wear
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                PageHeader(title: "SSD Wear", subtitle: "On Apple silicon the SSD is soldered to the board. Every gigabyte written to swap wears a part that can't be replaced.", symbol: "internaldrive")
+                PageHeader(title: "SSD Wear", subtitle: model.role == .worker ? "Swap and lifetime writes on this Mac's drive." : "On Apple silicon the SSD is soldered to the board. Every gigabyte written to swap wears a part that can't be replaced.", symbol: "internaldrive")
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 12) {
                     StatTile(label: "Swap written since boot", value: fmt(wear.swapWritten),
                              detail: wear.uptimeSecs > 0 ? "over \(Format.duration(wear.uptimeSecs))" : nil,
                              color: wear.swapWritten > 10 << 30 ? .mcSwap : .primary)
                     StatTile(label: "Per day at this rate", value: perDay(wear),
                              detail: "swap writes, extrapolated from uptime")
-                    StatTile(label: "Carried by the worker now", value: fmt(model.snapshot.worker?.offloaded ?? 0),
-                             detail: "memory that isn't pushing this Mac into swap", color: .mcRemote)
+                    if model.role == .worker {
+                        StatTile(label: "Carrying for others", value: fmt(model.snapshot.hosting?.poolIn ?? 0),
+                                 detail: "swap the other Macs didn't write", color: .mcRemote)
+                    } else {
+                        StatTile(label: "Carried by the worker now", value: fmt(model.snapshot.worker?.offloaded ?? 0),
+                                 detail: "memory that isn't pushing this Mac into swap", color: .mcRemote)
+                    }
                 }
                 Card(title: "Internal SSD") {
                     if let ssd = wear.ssd {
@@ -30,9 +35,23 @@ struct WearView: View {
                         }
                         if let h = ssd.powerOnHours { KeyValue(key: "Power-on hours", value: "\(h)") }
                     } else if wear.smartctlMissing {
-                        Text("Lifetime figures need smartmontools. Install it with Homebrew, then reopen this screen:")
-                            .font(.callout).foregroundStyle(.secondary)
-                        Text("brew install smartmontools").font(.callout.monospaced()).textSelection(.enabled)
+                        switch model.smartTools {
+                        case .installing, .unknown:
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text("Installing smartmontools so MacCluster can read the SSD's lifetime figures…")
+                                    .font(.callout).foregroundStyle(.secondary)
+                            }
+                        case .installed:
+                            Text("smartmontools is installed. Lifetime figures appear within a minute.")
+                                .font(.callout).foregroundStyle(.secondary)
+                        case .noHomebrew:
+                            Text("Lifetime figures need smartmontools, and Homebrew isn't installed to fetch it. Install Homebrew from brew.sh, then reopen MacCluster.")
+                                .font(.callout).foregroundStyle(.secondary)
+                        case .failed(let why):
+                            Text("Couldn't install smartmontools: \(why)").font(.callout).foregroundStyle(Color.mcSwap)
+                                .textSelection(.enabled)
+                        }
                     } else {
                         Text("Reading…").foregroundStyle(.secondary)
                     }

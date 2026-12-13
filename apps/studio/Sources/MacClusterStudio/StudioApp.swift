@@ -91,7 +91,7 @@ enum Pane: String, Hashable, CaseIterable, Identifiable {
     static func available(for role: Role) -> [Pane] {
         switch role {
         case .controller: return [.overview, .processes, .machines, .protection, .wear]
-        case .worker: return [.worker, .machines]
+        case .worker: return [.overview, .worker, .machines, .wear]
         case .both: return [.overview, .processes, .machines, .worker, .protection, .wear]
         }
     }

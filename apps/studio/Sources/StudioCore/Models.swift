@@ -195,6 +195,20 @@ public struct MoveProgress: Codable, Equatable, Sendable {
     }
 }
 
+/// Work this Mac's own agent runs for other Macs (when it's a worker).
+public struct Hosting: Codable, Equatable, Sendable {
+    public var jobs: [JobStats] = []
+    public var poolIn: UInt64 = 0
+    public var clients: [String] = []
+
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        jobs = try c.decodeIfPresent([JobStats].self, forKey: .jobs) ?? []
+        poolIn = try c.decodeIfPresent(UInt64.self, forKey: .poolIn) ?? 0
+        clients = try c.decodeIfPresent([String].self, forKey: .clients) ?? []
+    }
+}
+
 public struct Snapshot: Codable, Equatable, Sendable {
     public var localName: String = ""
     public var local: MemoryStats = .init()
@@ -205,6 +219,7 @@ public struct Snapshot: Codable, Equatable, Sendable {
     public var moveTail: [String] = []
     public var moveProgress: MoveProgress?
     public var worker: WorkerView?
+    public var hosting: Hosting?
     public var error: String?
 
     public init() {}
@@ -220,6 +235,7 @@ public struct Snapshot: Codable, Equatable, Sendable {
         moveTail = try c.decodeIfPresent([String].self, forKey: .moveTail) ?? []
         moveProgress = try c.decodeIfPresent(MoveProgress.self, forKey: .moveProgress)
         worker = try c.decodeIfPresent(WorkerView.self, forKey: .worker)
+        hosting = try c.decodeIfPresent(Hosting.self, forKey: .hosting)
         error = try c.decodeIfPresent(String.self, forKey: .error)
     }
 

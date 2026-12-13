@@ -75,6 +75,7 @@ jobs:
           NAME=worker shot MC_STUDIO_PANE=worker
           NAME=wear shot MC_STUDIO_PANE=wear
           NAME=menubar shot MC_STUDIO_PREVIEW_MENU=1
+          NAME=helper shot MC_STUDIO_PANE=overview MC_STUDIO_ROLE=worker
           for f in target/studio/*.png; do echo "=== $(basename $f)"; base64 -i "$f" | tr -d '\n'; echo; echo "=== end"; done
       - if: matrix.bundle
         uses: actions/upload-artifact@v4

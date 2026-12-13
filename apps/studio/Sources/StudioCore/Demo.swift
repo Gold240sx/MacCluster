@@ -3,6 +3,24 @@ import Foundation
 extension Snapshot {
     /// Realistic sample data (MacBook + iMac) for screenshots and UI work.
     /// Used when the app runs with MC_STUDIO_DEMO=1.
+    /// The iMac's side: its own memory and the work it carries.
+    public static let demoWorkerJSON = """
+    {"local_name":"Michaels-iMac",
+     "local":{"total":137438953472,"app":14200000000,"wired":4100000000,"compressed":0,"cached":21000000000,
+              "free":98000000000,"swap_used":0,"swap_total":0,"pressure_free_pct":88,"swapped_in":0,"swapped_out":0},
+     "units":[],
+     "wear":{"swap_written":0,"uptime_secs":1209600,
+             "ssd":{"data_written":38000000000000,"data_read":52000000000000,"percent_used":4,"power_on_hours":21500},
+             "smartctl_missing":false},
+     "paused":[],"move_tail":[],
+     "hosting":{"pool_in":7100000000,"clients":["Michaels-MacBook-Pro"],
+       "jobs":[{"job_id":"8c1b7f53-1b8b-4f0a-9a43-1d3c1e1f0a11","client":"Michaels-MacBook-Pro","program":"pnpm dev",
+                "workspace":"Business_In_A_Box","memory":5200000000,"processes":14,"running_secs":5400},
+               {"job_id":"9d2c8e64-2c9c-5a1b-8b54-2e4d2f2a1b22","client":"Michaels-MacBook-Pro","program":"swift test",
+                "workspace":"Y00tubeKit","memory":1900000000,"processes":3,"running_secs":155}]},
+     "error":"no paired Macs yet"}
+    """
+
     public static let demoJSON = """
     {"local_name":"Michaels-MacBook-Pro",
      "local":{"total":17179869184,"app":7300000000,"wired":2100000000,"compressed":3400000000,"cached":1900000000,
