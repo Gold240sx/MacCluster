@@ -373,3 +373,29 @@ Built:
   `mc: ran on Michaels-iMac (Intel x86_64, macOS 15.6, Xcode 26.3 (17C529)), snapshot …, exit 0`.
 ➡️ Product: show each worker's capabilities in the app, and explain the
 routing decision on every job. Apple silicon workers remove most limits.
+
+## 24. MacCluster Studio replaces the scripts
+
+Michael: "build the macOS apps now so we're not running everything over
+scripts." One SwiftUI app (`apps/studio`, see [studio.md](studio.md)) for
+both roles, with universal `mc` and `mc-agent` bundled inside. Logic stays
+in Rust; the app reads JSON (`mc ui` API, `mc machines --json`,
+`mc status --json`). How each earlier lesson became part of the app:
+
+| Log | Lesson | In Studio |
+|-----|--------|-----------|
+| 1.2–1.8 | Rust, CLT, PATH, version mismatch | Binaries ship inside the app; one build = one version on both Macs. |
+| 2.1, 17 | Agent in a terminal; "Address already in use" | **Make This Mac a Worker** installs the LaunchAgent, stops hand-started copies, restarts on update. |
+| 2.3 | Local Network permission | Info.plist declares `_maccluster._tcp` and a usage string; setup explains the prompt. |
+| 3.1–3.2 | Pairing usage confusion | Discovery list → **Pair…** → 6-digit field; explains code rotation after wrong tries. |
+| 3.4–3.5 | Firewall cut unsigned mc-agent | One password prompt (`socketfilterfw --add/--unblockapp`); checks firewall state and "Block all incoming". |
+| 17 | Jobs need node/pnpm/Xcode on PATH | LaunchAgent gets the login shell's PATH (`zsh -l -i`), as the script did. |
+| 19 | CLT selected instead of Xcode | Worker check with a **Select Xcode** button. |
+| 4, 18, 20 | What to offload; readable names; progress | Memory & Moves list with Move/Stop and a sticky progress footer. |
+| 9 | Pause, ask first for GUI apps | Guard switch; paused list with Resume (also in the menu bar). |
+| 8 | SSD wear | SSD Wear screen; prompts for smartmontools. |
+| 23 | Worker capabilities | Arch/macOS/Xcode chips and routing notes per worker. |
+
+Open questions to verify on the real Macs: whether macOS shows a Local
+Network prompt for the app or for `mc-agent` when it runs from the app,
+and whether the firewall asks again after each ad hoc-signed update.
