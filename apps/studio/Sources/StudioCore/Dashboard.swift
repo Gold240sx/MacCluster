@@ -1,0 +1,107 @@
+import Foundation
+import Security
+
+/// Keeps a private `mc ui --no-open` running and talks to its JSON API.
+/// That process owns the worker connection, process classification, SSD
+/// figures and moves, exactly as the browser dashboard did.
+public final class DashboardServer: @unchecked Sendable {
+    public private(set) var port: Int = 0
+    private var process: Process?
+    private let token: String
+    private let lock = NSLock()
+    private let session: URLSession
+
+    public init() {
+        var bytes = [UInt8](repeating: 0, count: 24)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        token = bytes.map { String(format: "%02x", $0) }.joined()
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 8
+        cfg.connectionProxyDictionary = [:]
+        session = URLSession(configuration: cfg)
+    }
+
+    deinit { stop() }
+
+    public var isRunning: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return process?.isRunning ?? false
+    }
+
+    /// Start `mc ui` on a free local port (7431 and up, away from the
+    /// browser dashboard's 7421).
+    public func start(worker: String? = nil) throws {
+        stop()
+        guard let mc = MC.binary("mc") else { throw MC.Failure.missing("mc") }
+        for candidate in 7431...7450 where portIsFree(candidate) {
+            let p = Process()
+            p.executableURL = mc
+            var args = ["ui", "--no-open", "--port", String(candidate)]
+            if let w = worker { args += ["--on", w] }
+            p.arguments = args
+            var env = MC.environment
+            env["MC_UI_TOKEN"] = token
+            p.environment = env
+            p.standardOutput = FileHandle.nullDevice
+            let log = MC.home.appendingPathComponent("logs/studio-ui.log")
+            try? FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: log.path, contents: nil)
+            p.standardError = (try? FileHandle(forWritingTo: log)) ?? FileHandle.nullDevice
+            try p.run()
+            lock.lock()
+            process = p
+            port = candidate
+            lock.unlock()
+            return
+        }
+        throw StudioError("No free local port for the dashboard (7431-7450).")
+    }
+
+    public func stop() {
+        lock.lock()
+        let p = process
+        process = nil
+        lock.unlock()
+        if let p, p.isRunning { p.terminate() }
+    }
+
+    private func portIsFree(_ port: Int) -> Bool {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(UInt16(port).bigEndian)
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let r = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return r == 0
+    }
+
+    private func url(_ path: String) -> URL {
+        URL(string: "http://127.0.0.1:\(port)\(path)")!
+    }
+
+    public func snapshot() async throws -> Snapshot {
+        let (data, _) = try await session.data(from: url("/api"))
+        return try Snapshot.decode(data)
+    }
+
+    /// POST /api/<action>?pid=N and return the message the dashboard sends back.
+    public func action(_ name: String, pid: UInt32) async throws -> String {
+        var req = URLRequest(url: url("/api/\(name)?pid=\(pid)"))
+        req.httpMethod = "POST"
+        req.setValue(token, forHTTPHeaderField: "X-MC-Token")
+        req.timeoutInterval = 120
+        let (data, _) = try await session.data(for: req)
+        struct Reply: Decodable { var message: String }
+        return (try? JSONDecoder().decode(Reply.self, from: data).message) ?? String(decoding: data, as: UTF8.self)
+    }
+
+    public func move(pid: UInt32) async throws -> String { try await action("move", pid: pid) }
+    public func resume(pid: UInt32) async throws -> String { try await action("resume", pid: pid) }
+    public func stopDaemon(pid: UInt32) async throws -> String { try await action("stop", pid: pid) }
+}

@@ -22,3 +22,37 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+
+  # MacCluster Studio (SwiftUI app in apps/studio), with mc and mc-agent
+  # bundled as universal binaries.
+  studio:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            bundle: true
+          - os: macos-15-intel
+            bundle: false
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: studio
+      - run: swift --version
+      - run: swift test --package-path apps/studio
+      - if: matrix.bundle
+        run: apps/studio/build.sh
+      - if: matrix.bundle
+        run: ditto -c -k --keepParent "target/studio/MacCluster Studio.app" "target/studio/MacCluster-Studio.zip"
+      - if: matrix.bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: MacCluster-Studio
+          path: target/studio/MacCluster-Studio.zip
