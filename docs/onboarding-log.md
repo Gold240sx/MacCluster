@@ -450,6 +450,7 @@ Michael asked. Checked each case and hardened them:
 ➡️ The app can be quit at any time. The worst case, a hard kill of the
 mover, shows up on the next launch with a single button to fix it.
 
+<<<<<<< HEAD
 ## 28. One-click cleanup
 
 Michael asked for one click to free RAM, purgeable space and the DNS
@@ -465,3 +466,44 @@ Studio's **Clean Up** screen (and a button in the menu bar):
   removes the selected ones after a confirmation. In-use folders are
   locked, and the pnpm store / store-dir are never listed.
 ➡️ Product: offer this when memory or disk gets tight, alongside Move.
+=======
+## 2026-12-13: Signed universal Studio.app on the iMac (Intel, macOS 15.6)
+
+- Rust targets aarch64-apple-darwin and x86_64-apple-darwin were already
+  installed; `~/.cargo/bin` is not on the PATH of a non-login shell, so
+  export it first (build.sh also sources `~/.cargo/env` if present).
+- Only signing identity on this Mac: "Apple Development: Michael Martell
+  (BASSPED38N)", team 3M7PED79H5. No "Developer ID Application" yet.
+- Added `--sign <identity>` (or `MC_SIGN_IDENTITY`) to `apps/studio/build.sh`:
+  signs mc, mc-agent, then the app with hardened runtime and a secure
+  timestamp. Default stays ad hoc.
+- `build.sh --sign C0C689DF6D10F817A21750AB00228DC79BAA130C` built all three
+  binaries as x86_64 + arm64. `codesign --verify --deep --strict` passes,
+  each binary shows flags=runtime, a timestamp and team 3M7PED79H5.
+- `spctl -a -t exec` rejects it, as expected for an Apple Development
+  certificate: Gatekeeper accepts only Developer ID (plus notarization) on
+  other Macs. It runs on Macs where the user approves it.
+- Launch test with hardened runtime: the app started and spawned its
+  private `mc ui`. Killing the app with SIGTERM left that `mc ui` running
+  (applicationWillTerminate doesn't run on a signal), so quitting normally
+  is what cleans it up.
+- Copied to `~/Desktop/MacCluster Studio.app` with ditto.
+
+## 28. One-click cleanup: node_modules
+
+Michael asked for one click to free RAM, purgeable space and the DNS cache,
+and to delete node_modules folders, but never the one pnpm points to. Studio
+does purge, DNS and snapshots. `mc clean` handles node_modules:
+- `mc clean scan [--json] [--root DIR]…` searches ~/dev, ~/Developer,
+  ~/Projects, ~/code, ~/src, ~/Documents, ~/Desktop and the repositories of
+  running JS processes. It lists real node_modules folders only (not links),
+  never looks inside them, and reports each size (`du`), age, and whether
+  it's in use (any node/bun/deno/pnpm process working in that repository).
+- Never listed or deleted: the pnpm store (`pnpm store path`,
+  ~/Library/pnpm/store, ~/.pnpm-store, any `.pnpm-store`, store-dir in
+  ~/.npmrc) and MacCluster's worker workspaces.
+- `mc clean delete [--json] PATH…` checks every path again at delete time
+  (still a real node_modules, not in a store, not in use) before removing it.
+➡️ Deleting is safe to undo: `pnpm install` restores node_modules from the
+store in seconds, with no download.
+>>>>>>> origin/dev-offload

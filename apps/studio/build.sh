@@ -5,6 +5,10 @@
 #   apps/studio/build.sh            build into target/studio/
 #   apps/studio/build.sh --install  build, then copy to /Applications
 #   apps/studio/build.sh --native   this Mac's architecture only (faster)
+#   apps/studio/build.sh --sign "Developer ID Application: ..."
+#                                   sign with a real identity (hardened
+#                                   runtime + timestamp) instead of ad hoc;
+#                                   MC_SIGN_IDENTITY works too
 #
 # Needs Rust (rustup) and Xcode. Output: target/studio/MacCluster Studio.app
 set -eu
@@ -16,12 +20,16 @@ APP="$OUT/MacCluster Studio.app"
 
 INSTALL=0
 NATIVE=0
-for a in "$@"; do
-  case "$a" in
+SIGN_ID="${MC_SIGN_IDENTITY:--}"
+while [ $# -gt 0 ]; do
+  case "$1" in
     --install) INSTALL=1 ;;
     --native) NATIVE=1 ;;
-    *) echo "unknown option: $a" >&2; exit 2 ;;
+    --sign) shift; SIGN_ID="${1:?--sign needs an identity}" ;;
+    --sign=*) SIGN_ID="${1#--sign=}" ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
+  shift
 done
 
 if ! command -v cargo >/dev/null 2>&1 && [ -f "$HOME/.cargo/env" ]; then
@@ -81,13 +89,23 @@ cp "$STUDIO"/Resources/Assets.xcassets/AppIcon.appiconset/icon_*.png "$ICONSET/"
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 rm -rf "$ICONSET"
 
-# 4. Sign (ad hoc for now; Developer ID + notarization before selling).
-# Inner tools first, each with a stable identifier so the firewall can
-# recognise mc-agent.
-codesign --force -s - -i com.maccluster.mc "$APP/Contents/MacOS/mc"
-codesign --force -s - -i com.maccluster.agent "$APP/Contents/MacOS/mc-agent"
-codesign --force -s - "$APP"
-codesign --verify --deep "$APP"
+# 4. Sign: ad hoc by default, or with --sign / MC_SIGN_IDENTITY (hardened
+# runtime + secure timestamp, as notarization requires). Inner tools first,
+# each with a stable identifier so the firewall can recognise mc-agent.
+if [ "$SIGN_ID" = "-" ]; then
+  SIGN_OPTS=""
+  echo "==> Signing ad hoc"
+else
+  SIGN_OPTS="--options runtime --timestamp"
+  echo "==> Signing as: $SIGN_ID"
+fi
+# shellcheck disable=SC2086
+codesign --force $SIGN_OPTS -s "$SIGN_ID" -i com.maccluster.mc "$APP/Contents/MacOS/mc"
+# shellcheck disable=SC2086
+codesign --force $SIGN_OPTS -s "$SIGN_ID" -i com.maccluster.agent "$APP/Contents/MacOS/mc-agent"
+# shellcheck disable=SC2086
+codesign --force $SIGN_OPTS -s "$SIGN_ID" "$APP"
+codesign --verify --deep --strict "$APP"
 lipo -info "$APP/Contents/MacOS/MacClusterStudio" "$APP/Contents/MacOS/mc" "$APP/Contents/MacOS/mc-agent"
 echo "Built $APP (version $VERSION, build $BUILD, $COMMIT)"
 

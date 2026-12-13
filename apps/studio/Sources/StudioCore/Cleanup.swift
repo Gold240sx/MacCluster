@@ -108,8 +108,9 @@ public enum Cleanup {
 
     public static func delete(_ paths: [String]) async throws -> DeleteResult {
         let r = try await MC.run(["clean", "delete", "--json"] + paths, timeout: 900)
-        guard r.ok else { throw StudioError(r.message) }
-        return try decoder.decode(DeleteResult.self, from: Data(r.stdout.utf8))
+        // Exit 2 means some paths were refused; the JSON says which.
+        if let d = try? decoder.decode(DeleteResult.self, from: Data(r.stdout.utf8)) { return d }
+        throw StudioError(r.message)
     }
 
     public static let demoScanJSON = """
