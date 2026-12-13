@@ -52,6 +52,12 @@ struct Snapshot {
     interrupted_moves: Vec<crate::procs::ActiveMove>,
     /// When this Mac is itself a worker: what its agent runs for other Macs.
     hosting: Option<mc_protocol::Hosting>,
+    /// mc guard's open "pause this app?" question; answer it with
+    /// POST /api/pause_answer?id=&choice=once|always|never|skip.
+    pause_request: Option<crate::policy::PauseRequest>,
+    /// Per-app guard policy (apps not listed are "ask");
+    /// change with POST /api/pause_policy?name=&policy=ask|always|never.
+    pause_policy: std::collections::BTreeMap<String, crate::policy::Policy>,
     error: Option<String>,
 }
 
@@ -63,6 +69,34 @@ struct MoveProgress {
     percent: Option<u8>,
     /// The log line it came from.
     detail: String,
+}
+
+/// A query parameter, percent-decoded.
+fn query(path: &str, key: &str) -> Option<String> {
+    let q = path.split_once('?')?.1;
+    let raw = q
+        .split('&')
+        .find_map(|kv| kv.strip_prefix(key)?.strip_prefix('='))?;
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < bytes.len() => {
+                match u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?, 16) {
+                    Ok(b) => {
+                        out.push(b);
+                        i += 2;
+                    }
+                    Err(_) => out.push(b'%'),
+                }
+            }
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8(out).ok()
 }
 
 /// Where a move is, from the last lines of its log.
@@ -286,8 +320,40 @@ pub async fn ui(home: &Path, args: UiArgs) -> Result<i32> {
                             _ => "not allowed".to_string(),
                         };
                         ("application/json", serde_json::json!({ "message": msg }).to_string())
+                    } else if method == "POST" && path.starts_with("/api/pause_answer") {
+                        let id = query(path, "id");
+                        let choice = query(path, "choice").and_then(|c| c.parse::<crate::policy::Choice>().ok());
+                        let msg = match (authed, id, choice) {
+                            (false, ..) => "not allowed".to_string(),
+                            (true, Some(id), Some(c)) => crate::policy::answer(&id, c).unwrap_or_else(|e| format!("{e:#}")),
+                            _ => "needs id and choice (once, always, never or skip)".to_string(),
+                        };
+                        ("application/json", serde_json::json!({ "message": msg }).to_string())
+                    } else if method == "POST" && path.starts_with("/api/pause_policy") {
+                        let name = query(path, "name");
+                        let p = query(path, "policy").and_then(|c| c.parse::<crate::policy::Policy>().ok());
+                        let msg = match (authed, name, p) {
+                            (false, ..) => "not allowed".to_string(),
+                            (true, Some(name), Some(p)) => {
+                                let key = crate::policy::key_for(&name);
+                                match crate::policy::set(&key, p) {
+                                    Ok(()) => format!("{key}: {}", crate::policy::describe(p)),
+                                    Err(e) => format!("Couldn't save: {e:#}"),
+                                }
+                            }
+                            _ => "needs name and policy (ask, always or never)".to_string(),
+                        };
+                        ("application/json", serde_json::json!({ "message": msg }).to_string())
                     } else if path.starts_with("/api") {
-                        let snap = state.lock().unwrap().clone();
+                        // A client polling with the token is someone who can
+                        // answer guard's questions, so guard asks here instead
+                        // of with a dialog.
+                        if authed {
+                            crate::policy::ui_heartbeat();
+                        }
+                        let mut snap = state.lock().unwrap().clone();
+                        snap.pause_request = crate::policy::pending();
+                        snap.pause_policy = crate::policy::all();
                         ("application/json", serde_json::to_string(&snap).unwrap_or_default())
                     } else {
                         ("text/html; charset=utf-8", page)
@@ -437,6 +503,15 @@ fn log_tail(path: &Path, n: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn query_decodes_names() {
+        let p = "/api/pause_policy?name=Google%20Chrome+Helper&policy=never";
+        assert_eq!(query(p, "name").as_deref(), Some("Google Chrome Helper"));
+        assert_eq!(query(p, "policy").as_deref(), Some("never"));
+        assert_eq!(query(p, "id"), None);
+        assert_eq!(query("/api/x?name=100%", "name").as_deref(), Some("100%"));
+    }
 
     #[test]
     fn move_progress_reads_the_log() {

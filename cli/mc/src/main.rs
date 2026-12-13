@@ -3,6 +3,7 @@ mod auto;
 mod clean;
 mod dev;
 mod guard;
+mod policy;
 mod procs;
 mod ui;
 mod wear;
@@ -89,6 +90,23 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Show or set how mc guard treats an app near the swap limit:
+    /// ask (default), always (pause without asking) or never.
+    PausePolicy {
+        /// App or process name, as mc ui shows it (no name: list).
+        name: Option<String>,
+        /// ask, always or never.
+        policy: Option<policy::Policy>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Answer guard's open "pause this app?" question:
+    /// once, always, never or skip (no answer: show it).
+    PauseAnswer {
+        choice: Option<policy::Choice>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Find and delete node_modules folders (never the pnpm store).
     Clean(clean::CleanArgs),
     /// Make `pnpm dev`, `npm test`, `yarn build`... run on the worker automatically.
@@ -128,6 +146,50 @@ async fn real_main() -> Result<i32> {
         Command::Dev(args) => dev::dev(&home, args).await,
         Command::Ui(args) => ui::ui(&home, args).await,
         Command::Guard(args) => guard::guard(&home, args).await,
+        Command::PausePolicy {
+            name,
+            policy: p,
+            json,
+        } => {
+            if let (Some(name), Some(p)) = (&name, p) {
+                policy::set(&policy::key_for(name), p)?;
+            }
+            let all = policy::all();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&all)?);
+            } else if let Some(name) = name {
+                let key = policy::key_for(&name);
+                println!("{key}: {}", policy::describe(policy::get(&key)));
+            } else if all.is_empty() {
+                println!("Every app is on \"ask\" (the default).");
+            } else {
+                for (k, v) in &all {
+                    println!("{k}: {}", policy::describe(*v));
+                }
+            }
+            Ok(0)
+        }
+        Command::PauseAnswer { choice, json } => {
+            let Some(req) = policy::pending() else {
+                if json {
+                    println!("null");
+                } else {
+                    println!("No question is open.");
+                }
+                return Ok(0);
+            };
+            match choice {
+                Some(c) => println!("{}", policy::answer(&req.id, c)?),
+                None if json => println!("{}", serde_json::to_string_pretty(&req)?),
+                None => println!(
+                    "Pause {} ({}, {})? Answer: mc pause-answer once|always|never|skip",
+                    req.name,
+                    mc_core::format_gb(req.memory),
+                    req.reason
+                ),
+            }
+            Ok(0)
+        }
         Command::Resume { pid, all } => {
             let list = procs::paused_list();
             let targets: Vec<u32> = match (pid, all) {

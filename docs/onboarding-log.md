@@ -515,3 +515,24 @@ print `~/.maccluster/shims/pnpm`. If it doesn't: `mc shims install`, then
 open a new terminal tab (Rex Server reads ~/.zshrc like any zsh).
 ➡️ Studio should show the shim state, offer to install the shims, and warn
 when a terminal app's shell doesn't see them.
+
+## 30. Guard asks per app before pausing (2026-12-13)
+
+**What happened:** Michael didn't want `mc guard` to pause every runaway the same way. He asked for three choices on each prompt: "Don't auto-pause this app", "Always auto-pause", and "Pause just this once (ask again)".
+
+**What changed:**
+- Each app now has a pause policy, kept in `pause-policy.json` in the MacCluster data folder: `ask` (the default), `always` or `never`. The key is the display name without " (from …)".
+- When guard would pause something, it checks the policy:
+  - `never`: it only sends a notification.
+  - `always`: it pauses without asking.
+  - `ask`: it writes `pause-request.json` and waits 45 s for an answer.
+- While a dashboard is open (mc ui or Studio polling `/api` with its token within the last 6 s), the question appears there and guard sends a notification telling you to answer in MacCluster. Otherwise guard shows a three-button macOS dialog.
+- If nobody answers, the app keeps running. Pausing never happens without consent unless the app is set to `always`.
+- This applies to every process, not only GUI apps.
+- JSON API:
+  - `GET /api` now includes `pause_request` and `pause_policy`.
+  - `POST /api/pause_answer?id=&choice=once|always|never|skip` records the answer. `always` and `never` also save the app's policy.
+  - `POST /api/pause_policy?name=&policy=ask|always|never` changes a policy.
+- CLI: `mc pause-policy [NAME] [ask|always|never] [--json]` and `mc pause-answer [once|always|never|skip] [--json]`.
+
+**Onboarding implication:** First run should explain that guard always asks the first time, and where the saved rules live (dashboard "Auto-pause rules", with an "Ask instead" button). Studio must send `X-MC-Token` on its `GET /api` polls, or guard will fall back to the dialog.

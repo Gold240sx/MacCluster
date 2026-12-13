@@ -5,6 +5,7 @@
 //! thing that could move to the worker in a notification, or with `--auto`
 //! moves it straight away. `--install` runs it at login via launchd.
 
+use crate::policy;
 use crate::procs::{self, Kind};
 use anyhow::{Context, Result};
 use clap::Args;
@@ -297,19 +298,27 @@ async fn move_unit(u: &procs::Unit, why: &str) {
 async fn pause_runaway(u: &procs::Unit, rate: f64, why: &str) {
     let (pid, name, memory) = (u.pid, u.name.clone(), u.memory);
     let is_app = procs::is_app(&procs::args_of(pid));
-    if is_app {
-        let question = format!(
-            "{name} is using {} and growing {} a minute: {why}.\n\nPause it? Its windows will freeze, but nothing is lost. Resume it from mc ui or with `mc resume {pid}`.",
-            mem(memory),
-            mem(rate as u64)
-        );
-        let yes =
-            tokio::task::spawn_blocking(move || ask(&question, "Pause it", "Leave it running"))
-                .await
-                .unwrap_or(false);
-        if !yes {
-            println!("mc guard: left {name} running (not confirmed)");
+    let key = policy::key_for(&name);
+    match policy::get(&key) {
+        policy::Policy::Never => {
+            notify(
+                &format!("{name} is close to the swap limit"),
+                &format!(
+                    "It grew {}/min ({why}). Not paused: you chose never to auto-pause {key}.",
+                    mem(rate as u64)
+                ),
+            );
             return;
+        }
+        policy::Policy::Always => {}
+        policy::Policy::Ask => {
+            let req = policy::new_request(pid, &name, is_app, memory, rate as u64, why, ASK_SECS);
+            let choice = ask_pause(req).await;
+            println!("mc guard: {name}: answer {choice:?}");
+            if !matches!(choice, Some(policy::Choice::Once | policy::Choice::Always)) {
+                println!("mc guard: left {name} running");
+                return;
+            }
         }
     }
     match tokio::task::spawn_blocking(move || procs::pause(pid, &name, memory)).await {
@@ -326,25 +335,85 @@ async fn pause_runaway(u: &procs::Unit, rate: f64, why: &str) {
     }
 }
 
-/// Ask with a macOS dialog; false if declined or not answered in 45 s.
-fn ask(question: &str, yes: &str, no: &str) -> bool {
+/// How long guard waits for an answer before leaving the process running.
+const ASK_SECS: u64 = 45;
+
+/// Ask whether to pause. The dashboard/Studio answers when one is open
+/// (through /api/pause_answer); otherwise a macOS dialog asks. `None` means
+/// nobody answered in time.
+async fn ask_pause(req: policy::PauseRequest) -> Option<policy::Choice> {
+    if let Err(e) = policy::post(&req) {
+        eprintln!("mc guard: couldn't post the question: {e:#}");
+    }
+    let mut answer = None;
+    if policy::ui_alive() {
+        notify(
+            &format!("Pause {}?", req.name),
+            "It's close to the swap limit. Answer in MacCluster.",
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(ASK_SECS);
+        while std::time::Instant::now() < deadline {
+            if let Some(c) = policy::answer_of(&req.id) {
+                answer = Some(c);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+    } else {
+        let question = format!(
+            "{} is using {} and growing {} a minute: {}.\n\nPause it? Its windows freeze, but nothing is lost. Resume it from mc ui or with `mc resume {}`.",
+            req.name,
+            mem(req.memory),
+            mem(req.growth_per_min),
+            req.reason,
+            req.pid
+        );
+        let picked = tokio::task::spawn_blocking(move || dialog(&question))
+            .await
+            .ok()
+            .flatten();
+        if let Some(c) = picked {
+            // Records "always"/"never" as the app's policy.
+            let _ = policy::answer(&req.id, c);
+            answer = Some(c);
+        }
+    }
+    policy::clear();
+    answer
+}
+
+/// The three-button macOS dialog; `None` if it timed out or failed.
+fn dialog(question: &str) -> Option<policy::Choice> {
     if !cfg!(target_os = "macos") {
-        return false;
+        return None;
     }
     let q = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let buttons = [
+        (DONT, policy::Choice::Never),
+        (ALWAYS, policy::Choice::Always),
+        (ONCE, policy::Choice::Once),
+    ];
     let script = format!(
-        "display dialog \"{}\" with title \"MacCluster\" buttons {{\"{}\", \"{}\"}} default button \"{}\" with icon caution giving up after 45",
-        q(question), q(no), q(yes), q(yes)
+        "display dialog \"{}\" with title \"MacCluster\" buttons {{\"{DONT}\", \"{ALWAYS}\", \"{ONCE}\"}} default button \"{ONCE}\" with icon caution giving up after {ASK_SECS}",
+        q(question)
     );
-    std::process::Command::new("/usr/bin/osascript")
+    let out = std::process::Command::new("/usr/bin/osascript")
         .args(["-e", &script])
         .output()
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout).contains(&format!("button returned:{yes}"))
-                && !String::from_utf8_lossy(&o.stdout).contains("gave up:true")
-        })
-        .unwrap_or(false)
+        .ok()?;
+    let out = String::from_utf8_lossy(&out.stdout);
+    if out.contains("gave up:true") {
+        return None;
+    }
+    buttons
+        .iter()
+        .find(|(b, _)| out.contains(&format!("button returned:{b}")))
+        .map(|(_, c)| *c)
 }
+
+const DONT: &str = "Don't auto-pause this app";
+const ALWAYS: &str = "Always auto-pause";
+const ONCE: &str = "Pause just this once";
 
 fn mem(b: u64) -> String {
     if b >= 1 << 30 {
