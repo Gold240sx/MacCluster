@@ -258,10 +258,12 @@ async fn worker_reachable(home: &Path) -> Option<String> {
     let addr: SocketAddr = w.address.as_deref()?.parse().ok()?;
     match tokio::time::timeout(
         Duration::from_millis(800),
-        tokio::net::TcpStream::connect(addr),
+        mc_transport::session::connect_tcp(addr),
     )
     .await
     {
+        // Closed straight away; the agent treats a connection that ends
+        // before TLS as a reachability check and doesn't log it.
         Ok(Ok(_)) => Some(w.name),
         _ => None,
     }

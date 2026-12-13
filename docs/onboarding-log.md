@@ -546,3 +546,16 @@ countdown), and as a notification with the four answers, plus a Dock
 bounce. Protection lists saved per-app policies with an Ask / Always /
 Never picker.
 ➡️ Onboarding: ask for notification permission when guard is turned on.
+
+## 31. Misleading "TLS handshake failed" on the worker (2026-12-13)
+
+**What happened:** Starting around 10:47 UTC, the iMac's agent.log showed "TLS handshake failed … tls handshake eof" right before almost every job, along with the firewall hint. Every one of those jobs still succeeded 1–2 s later.
+
+**Cause:** Before each routed job, `mc auto` checks whether the worker is reachable by opening a plain TCP connection and then closing it. The agent then tried TLS on that connection and logged the EOF as a failure.
+
+**Fix:**
+- The agent now peeks at each new connection. If the connection closes before sending anything, it treats it as a reachability check and logs it only at debug level.
+- Real handshake failures, such as garbage bytes or the firewall cutting the connection mid-handshake, still warn.
+- The probe now uses the same link-local interface pinning as real connections.
+
+**Onboarding implication:** A troubleshooting screen should only show the firewall warning when the handshake actually started. Otherwise users get sent to firewall settings for nothing.

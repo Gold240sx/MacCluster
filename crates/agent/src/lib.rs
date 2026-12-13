@@ -92,6 +92,13 @@ impl Agent {
 
     async fn handle(&self, acceptor: &tls::TlsAcceptor, tcp: TcpStream) -> Result<()> {
         let _ = tcp.set_nodelay(true);
+        // `mc` checks the worker is reachable by opening a TCP connection and
+        // closing it before any TLS. That's not an error: say nothing.
+        let mut first = [0u8; 1];
+        if matches!(tcp.peek(&mut first).await, Ok(0)) {
+            tracing::debug!("reachability check (closed before TLS)");
+            return Ok(());
+        }
         let (mut stream, client_fp) = tls::accept(acceptor, tcp).await.map_err(|e| {
             e.context(
                 "TLS handshake failed. If this repeats as soon as a client connects, the macOS \
