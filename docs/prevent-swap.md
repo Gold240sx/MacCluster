@@ -1,0 +1,53 @@
+# Keep the MacBook out of swap
+
+A process that's already running can't be moved live between Macs, so
+MacCluster works on three levels.
+
+## 1. Start heavy work on the worker: `mc shims install`
+
+```sh
+mc shims install      # then open a new terminal
+```
+
+From then on these run on the iMac whenever it's reachable, with ports
+forwarded to `localhost` and dependencies installed there:
+
+| Runs on the worker | Stays local |
+|---|---|
+| `pnpm dev`, `pnpm start`, `pnpm run dev:*`, `storybook`, `watch*` | `pnpm install`, `add`, `remove`, `update`… |
+| `pnpm test`, `pnpm build`, `lint`, `typecheck`, `check`, `e2e` | any other script |
+| `pnpm exec vitest/jest/playwright/tsc/eslint`, `next build` | everything when the worker is unreachable |
+
+The same rules apply to `npm`, `yarn` and `bun`. Dev ports come from the
+script (`--port 4000`, Vite 5173, Astro 4321, Storybook 6006, else 3000); set
+`MC_PORTS=3000,3001` for monorepos that start several servers.
+
+- `MC_LOCAL=1 pnpm dev` runs one command locally.
+- `mc shims uninstall` removes the shims and the PATH line from `~/.zshrc`.
+
+## 2. See and move what's already running: `mc ui`
+
+The **What's using this Mac's memory** table groups processes (a dev
+server and its workers count as one), counts compressed and swapped memory,
+and labels each row:
+
+- **can move**: a dev server, test run or watcher started with pnpm, npm,
+  yarn or bun. **Move to iMac** stops it here and restarts it there with the
+  same folder and ports. Its output goes to `~/Library/Application Support/MacCluster/logs/`.
+- **can restart**: MCP servers and editor language servers, often one copy
+  per window. Close windows you aren't using.
+- **stays here**: apps (Cursor, Xcode, browsers) and everything else.
+
+## 3. Act automatically: `mc guard`
+
+```sh
+mc guard                     # notify when memory gets tight
+mc guard --auto              # also move the biggest dev server/test run
+mc guard --auto --install    # run in the background and at login
+mc guard --uninstall
+```
+
+It checks every 5 seconds. "Tight" means macOS reports under 25% memory
+free (`--min-free`) or swap traffic above 8 MB/s (`--swap-rate`) on two
+checks in a row. It then moves or names the biggest movable job, or names
+the biggest thing using memory if nothing can move.

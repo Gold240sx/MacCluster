@@ -106,3 +106,27 @@ swapping, so RSS is close to the real footprint) and `vm_stat`,
 
 ➡️ This is the first piece of the Studio app: the same data should power
 the menu-bar item and main window.
+
+## 7. Prevent swap instead of reacting to it
+
+Asked for: make MacCluster more aggressively keep the MacBook out of swap.
+
+Constraint found: a running process can't be moved between Macs live, and
+GUI apps (Cursor, Xcode, Zude) have to stay local. So the work is in three
+layers ([prevent-swap.md](prevent-swap.md)):
+
+1. **`mc shims install`**: `pnpm`/`npm`/`yarn`/`bun` shims first on PATH, so
+   dev servers, tests and builds *start* on the worker. Falls back to local
+   in under a second when the worker isn't reachable. ➡️ The installer should
+   offer this as "Run dev servers and tests on your other Mac automatically".
+2. **Move to iMac in `mc ui`** for running dev servers and test runs, with a
+   classified list of what's using memory. ➡️ Core Studio screen.
+3. **`mc guard [--auto] [--install]`**: watches pressure and swap traffic,
+   notifies or moves automatically, and can run at login via launchd.
+   ➡️ The Studio app's background helper.
+
+Implementation notes for the product:
+- Use footprint (top's MEM), not RSS, or swapped memory is invisible.
+- Repeat syncs of a big repo hash only changed files (size + mtime cache).
+- Moved jobs keep running after the terminal closes; their output goes to
+  a log file. The app should show it.

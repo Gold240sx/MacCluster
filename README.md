@@ -22,7 +22,7 @@ heavy work (test suites, builds, dependency installs) to an idle desktop.
 
 1. **Repo setup** ✓
 2. **Foundation** ✓ discovery, pairing, encrypted transport, `mc run` with streamed logs
-3. **Offload dev work:** `mc dev` syncs a project, runs its dev server on the worker and forwards ports ([docs/mc-dev.md](docs/mc-dev.md)); then test runners
+3. **Offload dev work:** `mc dev` syncs a project, runs its dev server on the worker and forwards ports ([docs/mc-dev.md](docs/mc-dev.md)); `mc ui` dashboard; keeping the laptop out of swap with `mc shims`, Move to iMac and `mc guard` ([docs/prevent-swap.md](docs/prevent-swap.md))
 4. **Smart scheduling:** profiling, adaptive concurrency, automatic machine choice
 
 ## Try it

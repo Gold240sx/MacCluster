@@ -1,6 +1,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 mod auto;
 mod dev;
+mod guard;
 mod procs;
 mod ui;
 
@@ -68,6 +69,8 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Watch memory and move dev servers/tests to the worker before this Mac swaps.
+    Guard(guard::GuardArgs),
     /// Make `pnpm dev`, `npm test`, `yarn build`... run on the worker automatically.
     Shims {
         #[command(subcommand)]
@@ -102,6 +105,7 @@ async fn real_main() -> Result<i32> {
         Command::Pair { machine, code } => pair(&home, &machine, code).await,
         Command::Dev(args) => dev::dev(&home, args).await,
         Command::Ui(args) => ui::ui(&home, args).await,
+        Command::Guard(args) => guard::guard(&home, args).await,
         Command::Auto { tool, args } => auto::auto(&home, tool, args).await,
         Command::Shims {
             action: ShimAction::Install,
