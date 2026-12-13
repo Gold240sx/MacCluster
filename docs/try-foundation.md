@@ -44,12 +44,20 @@ cargo build --release
 ```
 
 The first build downloads dependencies and takes a few minutes, longer on
-the iMac. The binaries are `target/release/mc-agent` and `target/release/mc`.
+the iMac. To be able to type `mc` and `mc-agent` from anywhere, install them:
+
+```sh
+cargo install --path cli/mc
+cargo install --path crates/agent
+```
+
+(Re-run those two lines after each `git pull`. Without installing, use
+`./target/release/mc` and `./target/release/mc-agent` from this folder.)
 
 ## 3. Start the agent on the iMac
 
 ```sh
-./target/release/mc-agent
+mc-agent
 ```
 
 It prints its name, memory and a 6-digit **pairing code**. Allow incoming
@@ -58,13 +66,16 @@ connections if macOS asks. Leave it running.
 ## 4. Find, pair and run from the MacBook
 
 ```sh
-./target/release/mc machines          # should list the iMac
-./target/release/mc pair <iMac name>  # type the code the agent shows
-./target/release/mc run -- uname -a   # runs on the iMac
+mc machines          # should list the iMac
+mc pair <iMac name>  # type the code the agent shows
+mc run -- uname -a   # runs on the iMac
 ```
 
 If macOS asks whether Terminal (or Cursor) may find devices on your local
-network, allow it; Bonjour discovery needs that.
+network, allow it. If `mc` times out but `nc -vz <address> 7420` connects,
+that permission is off: turn your terminal app on in System Settings →
+Privacy & Security → Local Network, then open a new terminal window. On the
+iMac, allow incoming connections for `mc-agent` if the firewall asks.
 
 More to try:
 

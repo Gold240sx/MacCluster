@@ -66,20 +66,33 @@ pub fn browse(wait: Duration, stop_at: Option<&str>) -> Result<Vec<Found>> {
                 .replace("\\032", " ");
             let mut ips: Vec<IpAddr> = s.addresses.iter().map(|a| a.to_ip_addr()).collect();
             ips.retain(|ip| !ip.is_loopback() && !is_v6_link_local(ip));
-            ips.sort_by_key(rank);
-            let found = Found {
-                fingerprint: s.get_property_val_str("fp").map(str::to_string),
-                arch: s.get_property_val_str("arch").map(str::to_string),
-                memory_bytes: s.get_property_val_str("mem").and_then(|m| m.parse().ok()),
-                addrs: ips
-                    .into_iter()
-                    .map(|ip| SocketAddr::new(ip, s.port))
-                    .collect(),
+            // An agent can resolve several times as each of its addresses
+            // is learned, so merge rather than replace.
+            let entry = seen.entry(name.clone()).or_insert_with(|| Found {
                 name: name.clone(),
-            };
-            let done = stop_at.is_some_and(|n| n.eq_ignore_ascii_case(&name));
-            seen.insert(name, found);
-            if done {
+                fingerprint: None,
+                arch: None,
+                memory_bytes: None,
+                addrs: Vec::new(),
+            });
+            if let Some(fp) = s.get_property_val_str("fp") {
+                entry.fingerprint = Some(fp.to_string());
+            }
+            if let Some(arch) = s.get_property_val_str("arch") {
+                entry.arch = Some(arch.to_string());
+            }
+            if let Some(mem) = s.get_property_val_str("mem").and_then(|m| m.parse().ok()) {
+                entry.memory_bytes = Some(mem);
+            }
+            for ip in ips {
+                let a = SocketAddr::new(ip, s.port);
+                if !entry.addrs.contains(&a) {
+                    entry.addrs.push(a);
+                }
+            }
+            entry.addrs.sort_by_key(|a| rank(&a.ip()));
+            // Stop early only once the wanted agent has a usable address.
+            if stop_at.is_some_and(|n| n.eq_ignore_ascii_case(&name)) && !entry.addrs.is_empty() {
                 break;
             }
         }

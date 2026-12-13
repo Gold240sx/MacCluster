@@ -512,7 +512,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "hostname",
  "mc-core",
  "mc-discovery",
  "mc-protocol",
@@ -528,7 +527,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "hostname",
  "libc",
  "mc-core",
  "mc-discovery",

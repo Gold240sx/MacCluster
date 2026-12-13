@@ -60,6 +60,15 @@ impl Session {
                 Err(_) => last = Some(anyhow!("{addr}: timed out")),
             }
         }
-        Err(last.unwrap_or_else(|| anyhow!("no addresses to try")))
+        let err = last.unwrap_or_else(|| anyhow!("no addresses to try"));
+        if cfg!(target_os = "macos") {
+            return Err(err.context(
+                "couldn't connect. If `nc -vz <address> 7420` works but mc doesn't, macOS is \
+                 blocking this app from the local network: turn on your terminal app (Terminal, \
+                 iTerm, Cursor...) in System Settings > Privacy & Security > Local Network, \
+                 then open a new terminal window",
+            ));
+        }
+        Err(err)
     }
 }

@@ -136,6 +136,13 @@ async fn connect(
         .find(|f| f.name.eq_ignore_ascii_case(target))
         .map(|f| f.addrs)
         .unwrap_or_default();
+    if addrs.is_empty() && !target.contains(':') && !target.contains('.') {
+        // macOS resolves `<host>.local` over Bonjour too.
+        if let Ok(it) = format!("{target}.local:{}", mc_core::DEFAULT_AGENT_PORT).to_socket_addrs()
+        {
+            addrs.extend(it);
+        }
+    }
     if addrs.is_empty() {
         let with_port = if target.contains(':') {
             target.to_string()
